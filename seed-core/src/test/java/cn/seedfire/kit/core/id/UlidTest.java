@@ -27,7 +27,7 @@ class UlidTest {
     @Test
     @DisplayName("官方已知向量（Known-Answer Test）精确验证位打包与时间戳还原")
     void knownAnswerVector() {
-        long timestamp = 1_469_918_176_385L;
+        long timestamp = 1_469_922_850_259L;
         byte[] randomness = new byte[]{
                 (byte) 0xD6, (byte) 0x76, (byte) 0x4C, (byte) 0x61, (byte) 0xEF,
                 (byte) 0xB9, (byte) 0x93, (byte) 0x02, (byte) 0xBD, (byte) 0x5B

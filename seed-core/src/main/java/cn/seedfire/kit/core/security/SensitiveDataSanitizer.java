@@ -24,7 +24,7 @@ import cn.seedfire.kit.core.text.TextTruncators;
  * <ul>
  *   <li>Query 与 Form 键在匹配前会执行 URL 解码与去空白，防止通过 {@code pass%77ord}、{@code password } 等形式绕过；</li>
  *   <li>JSON 字符串脱敏支持值内含转义引号（{@code \"}）及 2KB 截断导致末尾闭合引号缺失的场景，同时覆盖数字与布尔标量值；</li>
- *   <li>当 {@code contentType} 为 {@code null} 或未知且摘要非 JSON 起始符（{@code &#123;} / {@code [}）时，额外执行表单键值兜底脱敏。</li>
+ *   <li>当 {@code contentType} 为 {@code null} 或空白且摘要非 JSON 起始符（{@code &#123;} / {@code [}）时，额外执行表单键值兜底脱敏。</li>
  * </ul>
  *
  * <p><b>已知边界</b>：定位为纯 JDK 轻量日志防泄露兜底，不做完整 JSON AST 递归解析；不处理 JSON 嵌套对象/数组整块脱敏或
@@ -210,8 +210,10 @@ public final class SensitiveDataSanitizer {
                 }
                 out.write('%');
             } else {
-                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                int cp = raw.codePointAt(i);
+                byte[] utf8 = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
                 out.write(utf8, 0, utf8.length);
+                i += Character.charCount(cp) - 1;
             }
         }
         return out.toString(StandardCharsets.UTF_8);

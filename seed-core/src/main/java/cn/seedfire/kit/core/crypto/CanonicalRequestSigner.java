@@ -187,8 +187,10 @@ public class CanonicalRequestSigner {
                 out.write((hi << 4) | lo);
                 i += 2;
             } else {
-                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                int cp = raw.codePointAt(i);
+                byte[] utf8 = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
                 out.write(utf8, 0, utf8.length);
+                i += Character.charCount(cp) - 1;
             }
         }
         CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()

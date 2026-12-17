@@ -125,7 +125,7 @@ public class IncrementalSseLineParser {
             if (line.startsWith("data:")) {
                 String rawPayload = line.substring(5);
                 String payload = rawPayload.startsWith(" ") ? rawPayload.substring(1) : rawPayload;
-                if (!payload.isEmpty() && !"[DONE]".equals(payload.trim())) {
+                if (!payload.isBlank() && !"[DONE]".equals(payload.trim())) {
                     lastDataPayload = payload;
                     dataLineCount++;
                     if (dataLineConsumer != null) {
