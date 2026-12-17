@@ -18,6 +18,12 @@ import cn.seedfire.kit.core.text.TextTruncators;
  * <p>面向 Query 字符串、JSON 与 {@code application/x-www-form-urlencoded} 请求体摘要提供快速防泄露兜底，
  * 并结合 {@link TextTruncators} 执行 UTF-8 字节边界与 UTF-16 代理对安全截断。
  *
+ * <p><b>安全增强</b>：
+ * <ul>
+ *   <li>JSON 字符串脱敏支持值内含转义引号（{@code \"}），防止敏感值在转义符后半段泄露；</li>
+ *   <li>JSON 摘要在达到字节上限被截断、缺失末尾闭合引号时，依然对已出现的敏感值前缀执行脱敏。</li>
+ * </ul>
+ *
  * <p><b>注意</b>：正则脱敏定位为日志/审计防泄露兜底，不替代强结构化字段脱敏。
  */
 public final class SensitiveDataSanitizer {
@@ -66,8 +72,9 @@ public final class SensitiveDataSanitizer {
             String alternation = sensitiveKeys.stream()
                     .map(Pattern::quote)
                     .collect(Collectors.joining("|"));
+            // 兼容 JSON 字符串内转义字符（\" / \\）及截断在敏感值中间缺失闭合引号（$）的场景
             this.jsonPattern = Pattern.compile(
-                    "(?i)(\\x22(?:" + alternation + ")\\x22\\s*:\\s*\\x22)([^\\x22]*)(\\x22)");
+                    "(?i)(\\x22(?:" + alternation + ")\\x22\\s*:\\s*\\x22)((?:\\\\.|[^\\\\\\x22])*)(\\x22|$)");
             this.formPattern = Pattern.compile(
                     "(?i)(^|&)((?:" + alternation + ")=)([^&]*)");
         }

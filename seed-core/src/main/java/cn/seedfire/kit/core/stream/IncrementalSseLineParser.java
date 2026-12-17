@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 /**
- * 轻量级、跨 Chunk 与多字节 UTF-8 安全的增量 SSE（Server-Sent Events）行解析器。
+ * 轻量级、跨 Chunk 与多字节 UTF-8 安全的增量 SSE（Server-Sent Events）行解析器（单流使用，非线程安全）。
  *
  * <p>核心特性：
  * <ul>
@@ -14,7 +14,7 @@ import java.util.function.Consumer;
  *   <li><b>跨 Chunk UTF-8 安全</b>：字节原样累积直到收到 {@code \n} 再整行按 UTF-8 解码，杜绝多字节字符被切分乱码；</li>
  *   <li><b>TTFT 打点</b>：首个非空分块到达时记录 {@link System#nanoTime()}；</li>
  *   <li><b>双消费模式</b>：既可通过 {@link #lastDataPayload()} / {@link #dataLineCount()} 获取末尾统计，
- *       也可传入 {@link Consumer} 回调逐条消费非 {@code [DONE]} 的 {@code data:} 载荷。</li>
+ *       也可传入 {@link Consumer} 回调逐条消费非 {@code [DONE]} 的 {@code data:} 载荷（载荷会执行 {@code trim()}）。</li>
  * </ul>
  *
  * <p><b>注意</b>：{@link #feed(ByteBuffer)} 会消费并推进传入 {@code ByteBuffer} 的 {@code position}，
@@ -33,6 +33,7 @@ public class IncrementalSseLineParser {
     private Long firstChunkNano;
     private String lastDataPayload;
     private long dataLineCount;
+    private long overflowedLineCount;
 
     /** 使用默认 64KB 单行上限构建解析器。 */
     public IncrementalSseLineParser() {
@@ -56,6 +57,22 @@ public class IncrementalSseLineParser {
         }
         this.maxLineBytes = maxLineBytes;
         this.dataLineConsumer = dataLineConsumer;
+    }
+
+    /** 消费一段字节数组。 */
+    public void feed(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return;
+        }
+        feed(bytes, 0, bytes.length);
+    }
+
+    /** 消费字节数组的指定区间。 */
+    public void feed(byte[] bytes, int offset, int length) {
+        if (bytes == null || length <= 0) {
+            return;
+        }
+        feed(ByteBuffer.wrap(bytes, offset, length));
     }
 
     /** 消费一段字节分块。 */
@@ -82,13 +99,15 @@ public class IncrementalSseLineParser {
 
     /** 流结束时冲刷末尾可能未带换行符的残留行。 */
     public void finish() {
-        if (lineBuffer.size() > 0) {
+        if (lineBuffer.size() > 0 || lineOverflowed) {
             flushCurrentLine();
         }
     }
 
     private void flushCurrentLine() {
-        if (!lineOverflowed && lineBuffer.size() > 0) {
+        if (lineOverflowed) {
+            overflowedLineCount++;
+        } else if (lineBuffer.size() > 0) {
             String line = lineBuffer.toString(StandardCharsets.UTF_8);
             if (line.startsWith("data:")) {
                 String payload = line.substring(5).trim();
@@ -118,5 +137,10 @@ public class IncrementalSseLineParser {
     /** 累计解析到的有效 {@code data:} 行数（不含 {@code [DONE]} 与空行）。 */
     public long dataLineCount() {
         return dataLineCount;
+    }
+
+    /** 因超出 {@code maxLineBytes} 上限而被安全丢弃的行数。 */
+    public long overflowedLineCount() {
+        return overflowedLineCount;
     }
 }

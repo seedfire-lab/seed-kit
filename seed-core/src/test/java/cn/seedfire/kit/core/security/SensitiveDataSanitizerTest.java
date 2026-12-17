@@ -66,4 +66,25 @@ class SensitiveDataSanitizerTest {
                 .isLessThanOrEqualTo(SensitiveDataSanitizer.DEFAULT_MAX_BODY_SNIPPET_BYTES);
         assertThat(truncated).doesNotContain("\uFFFD");
     }
+
+    @Test
+    @DisplayName("安全回归：JSON 敏感值含转义引号或在截断边界缺失闭合引号时绝不泄露明文")
+    void jsonEscapedQuoteAndTruncatedValueDoNotLeak() {
+        SensitiveDataSanitizer sanitizer = SensitiveDataSanitizer.builder()
+                .maxBodySnippetBytes(32)
+                .build();
+
+        // 1. 转义引号 \" 不得提前结束匹配导致后半段明文泄露
+        byte[] escaped = "{\"password\":\"ab\\\"cd\"}".getBytes(StandardCharsets.UTF_8);
+        String sanitizedEscaped = sanitizer.sanitizeBodySnippet(escaped, "application/json");
+        assertThat(sanitizedEscaped).isEqualTo("{\"password\":\"***\"}");
+        assertThat(sanitizedEscaped).doesNotContain("ab", "cd");
+
+        // 2. 截断恰好落在敏感值中间（缺失闭合引号）也不得泄露前缀明文
+        byte[] truncatedMidSecret = "{\"u\":\"1\",\"password\":\"super-secret-value-123456\"}"
+                .getBytes(StandardCharsets.UTF_8);
+        String sanitizedTruncated = sanitizer.sanitizeBodySnippet(truncatedMidSecret, "application/json");
+        assertThat(sanitizedTruncated).isEqualTo("{\"u\":\"1\",\"password\":\"***");
+        assertThat(sanitizedTruncated).doesNotContain("super", "secret");
+    }
 }

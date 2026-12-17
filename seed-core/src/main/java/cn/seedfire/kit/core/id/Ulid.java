@@ -2,16 +2,19 @@ package cn.seedfire.kit.core.id;
 
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Random;
 
 /**
  * ULID（Universally Unique Lexicographically Sortable Identifier）生成器与校验工具。
  *
- * <p>结构为 48-bit 毫秒时间戳 + 80-bit 随机数，采用 Crockford Base32 编码为 26 个字符：
+ * <p>结构为 48-bit 毫秒时间戳 + 80-bit 随机数，采用 Crockford Base32 编码为 26 个大写字符：
  * <ul>
  *   <li>字典序近似时间序，适合作为链路追踪 ID、日志排序键与分布式主键；</li>
  *   <li>同一毫秒内多次生成不保证严格单调递增（随机位独立生成）；</li>
+ *   <li>默认采用 {@link ThreadLocal} 隔离的 {@link SecureRandom}，避免高并发场景下的锁竞争；</li>
  *   <li>纯 JDK 零依赖，支持注入 {@link Clock} 与 {@link Random} 以便单元测试。</li>
  * </ul>
  */
@@ -27,10 +30,10 @@ public final class Ulid {
 
     private static final byte[] DECODING = new byte[128];
 
-    private static final SecureRandom DEFAULT_RANDOM = new SecureRandom();
+    private static final ThreadLocal<SecureRandom> THREAD_RANDOM = ThreadLocal.withInitial(SecureRandom::new);
 
     static {
-        java.util.Arrays.fill(DECODING, (byte) -1);
+        Arrays.fill(DECODING, (byte) -1);
         for (int i = 0; i < ENCODING.length; i++) {
             char c = ENCODING[i];
             DECODING[c] = (byte) i;
@@ -43,9 +46,14 @@ public final class Ulid {
     private Ulid() {
     }
 
-    /** 使用系统时钟与默认 {@link SecureRandom} 生成一个新的 26 位 ULID 字符串。 */
+    /** 使用系统时钟与线程本地 {@link SecureRandom} 生成一个新的 26 位 ULID 字符串。 */
     public static String next() {
-        return next(System.currentTimeMillis(), DEFAULT_RANDOM);
+        return next(System.currentTimeMillis(), THREAD_RANDOM.get());
+    }
+
+    /** 使用指定毫秒时间戳与线程本地 {@link SecureRandom} 生成 ULID。 */
+    public static String fromTimestamp(long epochMillis) {
+        return next(epochMillis, THREAD_RANDOM.get());
     }
 
     /** 使用指定时钟与随机源生成 ULID（便于测试或定制随机源）。 */
@@ -64,7 +72,7 @@ public final class Ulid {
     }
 
     /**
-     * 校验字符串是否为合法的规范大写 Crockford Base32 ULID（且首字符不超过 {@code '7'} 以防 48-bit 溢出）。
+     * 校验字符串是否为合法的 Crockford Base32 ULID（大小写不敏感，且首字符不超过 {@code '7'} 以防 48-bit 溢出）。
      */
     public static boolean isValid(String candidate) {
         if (candidate == null || candidate.length() != LENGTH) {
@@ -97,6 +105,15 @@ public final class Ulid {
             time = (time << 5) | DECODING[ulid.charAt(i)];
         }
         return time;
+    }
+
+    /**
+     * 从合法 ULID 字符串中提取 {@link Instant} 时间戳。
+     *
+     * @throws IllegalArgumentException 输入非法时抛出
+     */
+    public static Instant extractInstant(String ulid) {
+        return Instant.ofEpochMilli(extractTimestamp(ulid));
     }
 
     /** 底层编码入口（包内可见，便于确定性单测）。 */

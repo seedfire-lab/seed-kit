@@ -3,6 +3,7 @@ package cn.seedfire.kit.core.enums;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * 枚举安全解析工具。
@@ -18,72 +19,120 @@ public final class Enums {
     /**
      * 按精确名称解析枚举值（自动去除首尾空白）。
      *
-     * @param type      目标枚举类型
-     * @param raw       原始字符串（{@code null} 或纯空白返回 {@code null}）
-     * @param fieldName 字段或配置名（用于错误信息定位）
-     * @param <E>       枚举类型
+     * @param type 目标枚举类型
+     * @param raw  原始字符串（{@code null} 或纯空白返回 {@code null}）
+     * @param <E>  枚举类型
      * @return 解析后的枚举常量，或 {@code null}
-     * @throws IllegalArgumentException 非法枚举值时抛出
+     * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
      */
-    public static <E extends Enum<E>> E parse(Class<E> type, String raw, String fieldName) {
-        Objects.requireNonNull(type, "type must not be null");
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String normalized = raw.trim();
-        try {
-            return Enum.valueOf(type, normalized);
-        } catch (IllegalArgumentException ex) {
-            throw invalidValueException(type, normalized, fieldName, ex);
-        }
+    public static <E extends Enum<E>> E parse(Class<E> type, String raw) {
+        return parse(type, raw, null);
     }
 
     /**
-     * 忽略大小写解析枚举值（自动去除首尾空白，使用 {@link Locale#ROOT} 匹配）。
+     * 按精确名称解析枚举值（自动去除首尾空白）。
      *
      * @param type      目标枚举类型
      * @param raw       原始字符串（{@code null} 或纯空白返回 {@code null}）
-     * @param fieldName 字段或配置名（用于错误信息定位）
+     * @param fieldName 字段或配置名（用于错误信息定位，可为 {@code null}）
      * @param <E>       枚举类型
      * @return 解析后的枚举常量，或 {@code null}
-     * @throws IllegalArgumentException 非法枚举值时抛出
+     * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
      */
-    public static <E extends Enum<E>> E parseIgnoreCase(Class<E> type, String raw, String fieldName) {
-        Objects.requireNonNull(type, "type must not be null");
+    public static <E extends Enum<E>> E parse(Class<E> type, String raw, String fieldName) {
+        E[] constants = requireEnumConstants(type);
         if (raw == null || raw.isBlank()) {
             return null;
         }
         String normalized = raw.trim();
-        for (E constant : type.getEnumConstants()) {
-            if (constant.name().equalsIgnoreCase(normalized)) {
+        for (E constant : constants) {
+            if (constant.name().equals(normalized)) {
                 return constant;
             }
         }
-        throw invalidValueException(type, normalized, fieldName, null);
+        throw invalidValueException(type, constants, normalized, fieldName);
+    }
+
+    /**
+     * 忽略大小写解析枚举值（自动去除首尾空白，严格使用 {@link Locale#ROOT} 匹配）。
+     *
+     * @param type      目标枚举类型
+     * @param raw       原始字符串（{@code null} 或纯空白返回 {@code null}）
+     * @param fieldName 字段或配置名（用于错误信息定位，可为 {@code null}）
+     * @param <E>       枚举类型
+     * @return 解析后的枚举常量，或 {@code null}
+     * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
+     */
+    public static <E extends Enum<E>> E parseIgnoreCase(Class<E> type, String raw, String fieldName) {
+        E[] constants = requireEnumConstants(type);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.trim();
+        String upper = normalized.toUpperCase(Locale.ROOT);
+        for (E constant : constants) {
+            if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
+                return constant;
+            }
+        }
+        throw invalidValueException(type, constants, normalized, fieldName);
+    }
+
+    /**
+     * 按精确名称查找枚举值，未命中或空白时返回 {@link Optional#empty()}（不抛异常）。
+     */
+    public static <E extends Enum<E>> Optional<E> find(Class<E> type, String raw) {
+        E[] constants = requireEnumConstants(type);
+        if (raw == null || raw.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = raw.trim();
+        for (E constant : constants) {
+            if (constant.name().equals(normalized)) {
+                return Optional.of(constant);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * 忽略大小写查找枚举值（{@link Locale#ROOT}），未命中或空白时返回 {@link Optional#empty()}（不抛异常）。
+     */
+    public static <E extends Enum<E>> Optional<E> findIgnoreCase(Class<E> type, String raw) {
+        E[] constants = requireEnumConstants(type);
+        if (raw == null || raw.isBlank()) {
+            return Optional.empty();
+        }
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        for (E constant : constants) {
+            if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
+                return Optional.of(constant);
+            }
+        }
+        return Optional.empty();
     }
 
     /**
      * 解析枚举值，若输入为 {@code null}、空白或不匹配则返回默认值。
      */
     public static <E extends Enum<E>> E parseOrDefault(Class<E> type, String raw, E defaultValue) {
+        return find(type, raw).orElse(defaultValue);
+    }
+
+    private static <E extends Enum<E>> E[] requireEnumConstants(Class<E> type) {
         Objects.requireNonNull(type, "type must not be null");
-        if (raw == null || raw.isBlank()) {
-            return defaultValue;
+        E[] constants = type.getEnumConstants();
+        if (constants == null) {
+            throw new IllegalArgumentException("Not a concrete enum class: " + type.getName());
         }
-        String normalized = raw.trim();
-        for (E constant : type.getEnumConstants()) {
-            if (constant.name().equals(normalized)) {
-                return constant;
-            }
-        }
-        return defaultValue;
+        return constants;
     }
 
     private static <E extends Enum<E>> IllegalArgumentException invalidValueException(
-            Class<E> type, String normalized, String fieldName, Throwable cause) {
+            Class<E> type, E[] constants, String normalized, String fieldName) {
         String label = (fieldName == null || fieldName.isBlank()) ? type.getSimpleName() : fieldName;
-        String message = "Invalid enum value for " + label + ": '" + normalized
-                + "', allowed values=" + Arrays.toString(type.getEnumConstants());
-        return cause == null ? new IllegalArgumentException(message) : new IllegalArgumentException(message, cause);
+        return new IllegalArgumentException(
+                "Invalid enum value for " + label + ": '" + normalized
+                        + "', allowed values=" + Arrays.toString(constants));
     }
 }

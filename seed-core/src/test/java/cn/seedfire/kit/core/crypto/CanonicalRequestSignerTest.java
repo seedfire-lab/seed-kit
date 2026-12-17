@@ -2,6 +2,7 @@ package cn.seedfire.kit.core.crypto;
 
 import java.nio.charset.StandardCharsets;
 
+import cn.seedfire.kit.core.security.SecretValue;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -13,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class CanonicalRequestSignerTest {
 
-    private final CanonicalRequestSigner signer = new CanonicalRequestSigner();
+    private final CanonicalRequestSigner signer = CanonicalRequestSigner.INSTANCE;
 
     @Test
     @DisplayName("6 行签名串按约定顺序拼接，方法名统一大写")
@@ -54,17 +55,23 @@ class CanonicalRequestSignerTest {
     }
 
     @Test
-    @DisplayName("签名可复现，常量时间验签大小写不敏感，错误签名必然失败")
-    void signAndVerify() {
+    @DisplayName("签名与常量时间验签支持 String 与 SecretValue，空密钥安全拦截")
+    void signAndVerifyWithSecretValueAndEmptyKeyGuard() {
         String canonical = signer.canonicalRequest("GET", "/x", "", "1", "n", null);
-        String signature = signer.sign("test-plain-secret", canonical);
+        SecretValue secret = SecretValue.of("test-plain-secret");
+        String signature = signer.sign(secret, canonical);
 
         assertThat(signature).hasSize(64).matches("[0-9a-f]{64}");
-        assertThat(signer.verify("test-plain-secret", canonical, signature)).isTrue();
+        assertThat(signer.verify(secret, canonical, signature)).isTrue();
         assertThat(signer.verify("test-plain-secret", canonical, signature.toUpperCase())).isTrue();
         assertThat(signer.verify("wrong-secret", canonical, signature)).isFalse();
+        assertThat(signer.verify("", canonical, signature)).isFalse();
+        assertThat(signer.verify(SecretValue.of(""), canonical, signature)).isFalse();
         assertThat(signer.verify("test-plain-secret", canonical, "deadbeef")).isFalse();
         assertThat(signer.verify("test-plain-secret", canonical, null)).isFalse();
+
+        assertThatThrownBy(() -> signer.sign("", canonical))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -15,6 +15,8 @@ import java.util.Objects;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import cn.seedfire.kit.core.security.SecretValue;
+
 /**
  * 规范化 HTTP 请求签名串构造与 HMAC-SHA256 签名/验签器（无状态、线程安全）。
  *
@@ -36,6 +38,9 @@ import javax.crypto.spec.SecretKeySpec;
  * 验签采用 {@link MessageDigest#isEqual} 常量时间比对以抵御时序侧信道攻击。
  */
 public class CanonicalRequestSigner {
+
+    /** 共享无状态默认实例。 */
+    public static final CanonicalRequestSigner INSTANCE = new CanonicalRequestSigner();
 
     /** 空请求体的 SHA-256 小写十六进制（标准空串哈希）。 */
     public static final String EMPTY_BODY_SHA256 =
@@ -90,10 +95,19 @@ public class CanonicalRequestSigner {
         return sb.toString();
     }
 
+    /** 使用 {@link SecretValue} 包装的密钥计算 HMAC-SHA256 签名（小写十六进制）。 */
+    public String sign(SecretValue secretKey, String canonicalRequest) {
+        Objects.requireNonNull(secretKey, "secretKey must not be null");
+        return sign(secretKey.expose(), canonicalRequest);
+    }
+
     /** 计算 HMAC-SHA256 签名（小写十六进制）。 */
     public String sign(String plainSecretKey, String canonicalRequest) {
         Objects.requireNonNull(plainSecretKey, "plainSecretKey must not be null");
         Objects.requireNonNull(canonicalRequest, "canonicalRequest must not be null");
+        if (plainSecretKey.isEmpty()) {
+            throw new IllegalArgumentException("plainSecretKey must not be empty");
+        }
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
             mac.init(new SecretKeySpec(plainSecretKey.getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM));
@@ -103,9 +117,18 @@ public class CanonicalRequestSigner {
         }
     }
 
+    /** 使用 {@link SecretValue} 包装的密钥执行常量时间验签（十六进制大小写不敏感）。 */
+    public boolean verify(SecretValue secretKey, String canonicalRequest, String providedSignature) {
+        if (secretKey == null || secretKey.isEmpty()) {
+            return false;
+        }
+        return verify(secretKey.expose(), canonicalRequest, providedSignature);
+    }
+
     /** 常量时间验签（十六进制大小写不敏感）。 */
     public boolean verify(String plainSecretKey, String canonicalRequest, String providedSignature) {
-        if (plainSecretKey == null || canonicalRequest == null
+        if (plainSecretKey == null || plainSecretKey.isEmpty()
+                || canonicalRequest == null
                 || providedSignature == null || providedSignature.isBlank()) {
             return false;
         }

@@ -1,12 +1,18 @@
 package cn.seedfire.kit.core.security;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Objects;
 
 /**
  * 敏感值包装器：避免密钥、密文或明文 Token 以裸 {@code String} 形式在领域对象中流转。
  *
- * <p>Java {@code record} 与常见日志框架会自动调用 {@link #toString()}；本类将其固定为
- * {@code [REDACTED]}，仅通过 {@link #expose()} 显式取出原始值，降低敏感凭据意外落入日志或堆栈的风险。
+ * <p>设计要点：
+ * <ul>
+ *   <li>{@link #toString()} 固定返回 {@code [REDACTED]}，防止 Java {@code record} 或日志框架意外泄露明文；</li>
+ *   <li>{@link #equals(Object)} 采用 {@link MessageDigest#isEqual} 常量时间比对，避免敏感值比较的时序侧信道；</li>
+ *   <li>有意不实现 {@link java.io.Serializable}，防止敏感凭据被意外序列化落盘或跨网络传播。</li>
+ * </ul>
  */
 public final class SecretValue {
 
@@ -38,6 +44,21 @@ public final class SecretValue {
         return raw == null || raw.isEmpty();
     }
 
+    /** 原始值是否为 {@code null} 或纯空白字符串。 */
+    public boolean isBlank() {
+        return raw == null || raw.isBlank();
+    }
+
+    /** 使用常量时间比对当前敏感值与目标字符串是否相等。 */
+    public boolean constantTimeEquals(String candidate) {
+        if (this.raw == null || candidate == null) {
+            return this.raw == null && candidate == null;
+        }
+        return MessageDigest.isEqual(
+                this.raw.getBytes(StandardCharsets.UTF_8),
+                candidate.getBytes(StandardCharsets.UTF_8));
+    }
+
     @Override
     public String toString() {
         return REDACTED;
@@ -45,7 +66,10 @@ public final class SecretValue {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof SecretValue other && Objects.equals(this.raw, other.raw);
+        if (this == o) {
+            return true;
+        }
+        return o instanceof SecretValue other && constantTimeEquals(other.raw);
     }
 
     @Override

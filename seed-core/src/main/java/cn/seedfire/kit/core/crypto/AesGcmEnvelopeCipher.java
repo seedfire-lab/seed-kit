@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
@@ -18,17 +19,17 @@ import javax.crypto.spec.SecretKeySpec;
 import cn.seedfire.kit.core.security.SecretValue;
 
 /**
- * AES-256-GCM 多版本密钥环信封加解密器。
+ * AES-256-GCM 多版本密钥环信封加解密器（不可变、线程安全）。
  *
  * <p><b>信封格式</b>：
  * <pre>{@code {keyVersion}:{base64(iv_12B || ciphertext || gcmTag_16B)}}</pre>
- * 固定使用 12 字节随机 IV 与 128-bit GCM 认证标签。
+ * 固定使用 12 字节随机 IV 与 128-bit（16 字节）GCM 认证标签。
  *
  * <p><b>安全契约</b>：
  * <ul>
  *   <li>每次加密生成全新随机 IV，禁止复用同一 (Key, IV) 对；</li>
  *   <li>支持强绑定 AAD（附加认证数据，如业务记录主键/编码），防止密文被跨行替换；</li>
- *   <li>密钥环按插入顺序维护：首个版本用于新数据加密，历史版本用于平滑解密轮换；</li>
+ *   <li>密钥环按插入顺序维护：首个版本用于新数据加密，历史版本用于平滑解密轮换，禁止重复版本号；</li>
  *   <li>解密文本默认返回 {@link SecretValue}，降低明文在日志或对象 {@code toString()} 中泄露的风险。</li>
  * </ul>
  */
@@ -37,16 +38,20 @@ public final class AesGcmEnvelopeCipher {
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int IV_LENGTH = 12;
     private static final int TAG_BITS = 128;
+    private static final int TAG_BYTES = TAG_BITS / 8;
+    private static final int MIN_ENVELOPE_BYTES = IV_LENGTH + TAG_BYTES;
     private static final int KEY_BYTES = 32;
 
-    private final SecureRandom secureRandom;
+    private static final ThreadLocal<SecureRandom> DEFAULT_RANDOM = ThreadLocal.withInitial(SecureRandom::new);
+
+    private final SecureRandom customRandom;
     private final Map<String, SecretKey> keyRing;
     private final String currentVersion;
 
-    private AesGcmEnvelopeCipher(Map<String, SecretKey> keyRing, String currentVersion, SecureRandom secureRandom) {
+    private AesGcmEnvelopeCipher(Map<String, SecretKey> keyRing, String currentVersion, SecureRandom customRandom) {
         this.keyRing = Collections.unmodifiableMap(keyRing);
         this.currentVersion = currentVersion;
-        this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom must not be null");
+        this.customRandom = customRandom;
     }
 
     /**
@@ -56,10 +61,10 @@ public final class AesGcmEnvelopeCipher {
      * 若入参为 {@code null} 或空白，返回未配置状态的实例（{@link #isConfigured()} 为 {@code false}，
      * 调用加解密将 fail-closed 抛出 {@link CryptoException}）。
      *
-     * @throws IllegalArgumentException 密钥条目格式错误、Base64 非法或解码长度非 32 字节时抛出
+     * @throws IllegalArgumentException 密钥条目格式错误、版本号非法或重复、Base64 非法或解码长度非 32 字节时抛出
      */
     public static AesGcmEnvelopeCipher fromKeySpec(String keySpec) {
-        return fromKeySpec(keySpec, new SecureRandom());
+        return parseKeySpec(keySpec, null);
     }
 
     /**
@@ -67,8 +72,27 @@ public final class AesGcmEnvelopeCipher {
      */
     public static AesGcmEnvelopeCipher fromKeySpec(String keySpec, SecureRandom secureRandom) {
         Objects.requireNonNull(secureRandom, "secureRandom must not be null");
+        return parseKeySpec(keySpec, secureRandom);
+    }
+
+    /**
+     * 从有序密钥映射构建加密器（首个条目作为当前加密版本）。
+     */
+    public static AesGcmEnvelopeCipher of(Map<String, byte[]> keys) {
+        return fromKeyMap(keys, null);
+    }
+
+    /**
+     * 从有序密钥映射与自定义 {@link SecureRandom} 构建加密器。
+     */
+    public static AesGcmEnvelopeCipher of(Map<String, byte[]> keys, SecureRandom secureRandom) {
+        Objects.requireNonNull(secureRandom, "secureRandom must not be null");
+        return fromKeyMap(keys, secureRandom);
+    }
+
+    private static AesGcmEnvelopeCipher parseKeySpec(String keySpec, SecureRandom customRandom) {
         if (keySpec == null || keySpec.isBlank()) {
-            return new AesGcmEnvelopeCipher(Map.of(), null, secureRandom);
+            return new AesGcmEnvelopeCipher(Map.of(), null, customRandom);
         }
         Map<String, SecretKey> parsed = new LinkedHashMap<>();
         String first = null;
@@ -82,57 +106,62 @@ public final class AesGcmEnvelopeCipher {
                 throw new IllegalArgumentException(
                         "Invalid key spec entry (expected {version}:{base64-32B}): " + trimmed);
             }
-            String version = trimmed.substring(0, idx).trim();
-            if (version.isEmpty()) {
-                throw new IllegalArgumentException("Key version must not be blank");
+            String version = validateVersion(trimmed.substring(0, idx).trim());
+            if (parsed.containsKey(version)) {
+                throw new IllegalArgumentException("Duplicate key version in key spec: " + version);
             }
             byte[] keyBytes = Base64.getDecoder().decode(trimmed.substring(idx + 1).trim());
-            if (keyBytes.length != KEY_BYTES) {
-                throw new IllegalArgumentException(
-                        "Key version '" + version + "' must be 32 bytes (AES-256), actual: " + keyBytes.length);
+            try {
+                if (keyBytes.length != KEY_BYTES) {
+                    throw new IllegalArgumentException(
+                            "Key version '" + version + "' must be 32 bytes (AES-256), actual: " + keyBytes.length);
+                }
+                parsed.put(version, new SecretKeySpec(keyBytes, "AES"));
+            } finally {
+                Arrays.fill(keyBytes, (byte) 0);
             }
-            parsed.put(version, new SecretKeySpec(keyBytes, "AES"));
             if (first == null) {
                 first = version;
             }
         }
-        return new AesGcmEnvelopeCipher(parsed, first, secureRandom);
+        return new AesGcmEnvelopeCipher(parsed, first, customRandom);
     }
 
-    /**
-     * 从有序密钥映射构建加密器（首个条目作为当前加密版本）。
-     */
-    public static AesGcmEnvelopeCipher of(Map<String, byte[]> keys) {
-        return of(keys, new SecureRandom());
-    }
-
-    /**
-     * 从有序密钥映射与自定义 {@link SecureRandom} 构建加密器。
-     */
-    public static AesGcmEnvelopeCipher of(Map<String, byte[]> keys, SecureRandom secureRandom) {
-        Objects.requireNonNull(secureRandom, "secureRandom must not be null");
+    private static AesGcmEnvelopeCipher fromKeyMap(Map<String, byte[]> keys, SecureRandom customRandom) {
         if (keys == null || keys.isEmpty()) {
-            return new AesGcmEnvelopeCipher(Map.of(), null, secureRandom);
+            return new AesGcmEnvelopeCipher(Map.of(), null, customRandom);
         }
         Map<String, SecretKey> parsed = new LinkedHashMap<>(keys.size());
         String first = null;
         for (Map.Entry<String, byte[]> entry : keys.entrySet()) {
-            String version = entry.getKey();
+            String version = validateVersion(entry.getKey());
             byte[] keyBytes = entry.getValue();
-            if (version == null || version.isBlank()) {
-                throw new IllegalArgumentException("Key version must not be blank");
-            }
             if (keyBytes == null || keyBytes.length != KEY_BYTES) {
                 throw new IllegalArgumentException(
                         "Key version '" + version + "' must be 32 bytes (AES-256), actual: "
                                 + (keyBytes == null ? 0 : keyBytes.length));
             }
-            parsed.put(version, new SecretKeySpec(keyBytes.clone(), "AES"));
+            // SecretKeySpec 构造器内部会自行拷贝 keyBytes，避免额外克隆残留
+            parsed.put(version, new SecretKeySpec(keyBytes, "AES"));
             if (first == null) {
                 first = version;
             }
         }
-        return new AesGcmEnvelopeCipher(parsed, first, secureRandom);
+        return new AesGcmEnvelopeCipher(parsed, first, customRandom);
+    }
+
+    private static String validateVersion(String version) {
+        if (version == null || version.isBlank()) {
+            throw new IllegalArgumentException("Key version must not be blank");
+        }
+        for (int i = 0; i < version.length(); i++) {
+            char c = version.charAt(i);
+            if (c == ':' || c == ',' || Character.isWhitespace(c)) {
+                throw new IllegalArgumentException(
+                        "Key version must not contain ':', ',' or whitespace: '" + version + "'");
+            }
+        }
+        return version;
     }
 
     /** 密钥环是否已配置可用。 */
@@ -143,6 +172,11 @@ public final class AesGcmEnvelopeCipher {
     /** 当前用于加密的主密钥版本；未配置时返回 {@code null}。 */
     public String currentVersion() {
         return currentVersion;
+    }
+
+    /** 已加载的全部密钥版本号（不可变有序集合，不暴露任何密钥材料）。 */
+    public Set<String> keyVersions() {
+        return keyRing.keySet();
     }
 
     /**
@@ -168,7 +202,7 @@ public final class AesGcmEnvelopeCipher {
         }
         try {
             byte[] iv = new byte[IV_LENGTH];
-            secureRandom.nextBytes(iv);
+            random().nextBytes(iv);
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, keyRing.get(currentVersion), new GCMParameterSpec(TAG_BITS, iv));
             cipher.updateAAD(aad);
@@ -218,8 +252,10 @@ public final class AesGcmEnvelopeCipher {
         }
         try {
             byte[] raw = Base64.getDecoder().decode(envelope.substring(idx + 1));
-            if (raw.length <= IV_LENGTH) {
-                throw new CryptoException(CryptoException.Reason.INVALID_ENVELOPE, "Cipher envelope payload too short");
+            if (raw.length < MIN_ENVELOPE_BYTES) {
+                throw new CryptoException(
+                        CryptoException.Reason.INVALID_ENVELOPE,
+                        "Cipher envelope payload too short (expected >= " + MIN_ENVELOPE_BYTES + " bytes)");
             }
             byte[] iv = Arrays.copyOfRange(raw, 0, IV_LENGTH);
             byte[] cipherText = Arrays.copyOfRange(raw, IV_LENGTH, raw.length);
@@ -233,5 +269,9 @@ public final class AesGcmEnvelopeCipher {
         } catch (IllegalArgumentException | GeneralSecurityException ex) {
             throw new CryptoException(CryptoException.Reason.DECRYPTION_FAILED, "AES-GCM decryption failed", ex);
         }
+    }
+
+    private SecureRandom random() {
+        return customRandom != null ? customRandom : DEFAULT_RANDOM.get();
     }
 }
