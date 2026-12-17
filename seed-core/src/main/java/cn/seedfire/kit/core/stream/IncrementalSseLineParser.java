@@ -6,16 +6,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 /**
- * 轻量级、跨 Chunk 与多字节 UTF-8 安全的增量 SSE（Server-Sent Events）行解析器（单流使用，非线程安全）。
+ * 轻量级、跨 Chunk 与多字节 UTF-8 安全的增量 SSE（Server-Sent Events）{@code data:} 行提取器（单流使用，非线程安全）。
  *
  * <p>核心特性：
  * <ul>
  *   <li><b>有界内存</b>：不缓存完整响应正文，仅维护当前未结束行缓冲（默认上限 64KB，防无换行大流引发 OOM）；</li>
- *   <li><b>跨 Chunk UTF-8 安全</b>：字节原样累积直到收到 {@code \n} 再整行按 UTF-8 解码，杜绝多字节字符被切分乱码；</li>
+ *   <li><b>完整行结束符支持</b>：遵循 WHATWG SSE 规范，支持 {@code CRLF}、{@code LF} 与单独 {@code CR}；</li>
+ *   <li><b>跨 Chunk UTF-8 安全</b>：字节原样累积直到行结束再整行按 UTF-8 解码，杜绝多字节字符被切分乱码；</li>
  *   <li><b>TTFT 打点</b>：首个非空分块到达时记录 {@link System#nanoTime()}；</li>
- *   <li><b>双消费模式</b>：既可通过 {@link #lastDataPayload()} / {@link #dataLineCount()} 获取末尾统计，
- *       也可传入 {@link Consumer} 回调逐条消费非 {@code [DONE]} 的 {@code data:} 载荷（载荷会执行 {@code trim()}）。</li>
+ *   <li><b>标准 {@code data:} 剥离</b>：仅移除冒号后的单个可选前导空格，保留载荷内部及末尾有效空白；自动跳过 {@code [DONE]} 终止行。</li>
  * </ul>
+ *
+ * <p><b>适用边界</b>：本类聚焦低开销逐行提取 {@code data:} 载荷（如 AI 流式代理统计与末尾 {@code usage} 捕获），
+ * <b>不是</b>完整 SSE 事件解析器——不按空行聚合多行 {@code data:}，也不解析 {@code event:} / {@code id:} / {@code retry:} 字段。
  *
  * <p><b>注意</b>：{@link #feed(ByteBuffer)} 会消费并推进传入 {@code ByteBuffer} 的 {@code position}，
  * 若需保留原缓冲区读指针，调用方请传入 {@link ByteBuffer#asReadOnlyBuffer()} 或 {@link ByteBuffer#slice()}。
@@ -30,6 +33,7 @@ public class IncrementalSseLineParser {
     private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream(256);
 
     private boolean lineOverflowed;
+    private boolean prevCr;
     private Long firstChunkNano;
     private String lastDataPayload;
     private long dataLineCount;
@@ -86,8 +90,16 @@ public class IncrementalSseLineParser {
         while (readOnlySlice.hasRemaining()) {
             byte b = readOnlySlice.get();
             if (b == '\n') {
+                if (prevCr) {
+                    prevCr = false;
+                    continue;
+                }
                 flushCurrentLine();
-            } else if (b != '\r') {
+            } else if (b == '\r') {
+                flushCurrentLine();
+                prevCr = true;
+            } else {
+                prevCr = false;
                 if (lineBuffer.size() < maxLineBytes) {
                     lineBuffer.write(b);
                 } else {
@@ -99,6 +111,7 @@ public class IncrementalSseLineParser {
 
     /** 流结束时冲刷末尾可能未带换行符的残留行。 */
     public void finish() {
+        prevCr = false;
         if (lineBuffer.size() > 0 || lineOverflowed) {
             flushCurrentLine();
         }
@@ -110,8 +123,9 @@ public class IncrementalSseLineParser {
         } else if (lineBuffer.size() > 0) {
             String line = lineBuffer.toString(StandardCharsets.UTF_8);
             if (line.startsWith("data:")) {
-                String payload = line.substring(5).trim();
-                if (!payload.isEmpty() && !"[DONE]".equals(payload)) {
+                String rawPayload = line.substring(5);
+                String payload = rawPayload.startsWith(" ") ? rawPayload.substring(1) : rawPayload;
+                if (!payload.isEmpty() && !"[DONE]".equals(payload.trim())) {
                     lastDataPayload = payload;
                     dataLineCount++;
                     if (dataLineConsumer != null) {

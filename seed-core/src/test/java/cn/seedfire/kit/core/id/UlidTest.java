@@ -25,6 +25,21 @@ class UlidTest {
     }
 
     @Test
+    @DisplayName("官方已知向量（Known-Answer Test）精确验证位打包与时间戳还原")
+    void knownAnswerVector() {
+        long timestamp = 1_469_918_176_385L;
+        byte[] randomness = new byte[]{
+                (byte) 0xD6, (byte) 0x76, (byte) 0x4C, (byte) 0x61, (byte) 0xEF,
+                (byte) 0xB9, (byte) 0x93, (byte) 0x02, (byte) 0xBD, (byte) 0x5B
+        };
+        String encoded = Ulid.encode(timestamp, randomness);
+
+        assertThat(encoded).isEqualTo("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        assertThat(Ulid.extractTimestamp(encoded)).isEqualTo(timestamp);
+        assertThat(Ulid.extractInstant(encoded)).isEqualTo(Instant.ofEpochMilli(timestamp));
+    }
+
+    @Test
     @DisplayName("时间前缀单调递增，可按字典序排序并精确还原时间戳")
     void monotonicPrefixAndTimestampExtraction() {
         byte[] randomness = new byte[10];
@@ -61,12 +76,10 @@ class UlidTest {
         assertThat(Ulid.isValid(null)).isFalse();
         assertThat(Ulid.isValid("")).isFalse();
         assertThat(Ulid.isValid("01ARZ3NDEKTSV4RRFFQ69G5FA")).isFalse();
-        // 含非法字符 I / L / O / U
         assertThat(Ulid.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAI")).isFalse();
         assertThat(Ulid.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAL")).isFalse();
         assertThat(Ulid.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAO")).isFalse();
         assertThat(Ulid.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAU")).isFalse();
-        // 首字符超过 '7' 会导致 48-bit 溢出
         assertThat(Ulid.isValid("80000000000000000000000000")).isFalse();
 
         String min = Ulid.encode(0L, new byte[10]);

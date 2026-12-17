@@ -30,35 +30,53 @@ class SensitiveDataSanitizerTest {
     }
 
     @Test
-    @DisplayName("支持追加业务自定义敏感键与自定义掩码")
-    void customKeysAndMask() {
-        SensitiveDataSanitizer custom = SensitiveDataSanitizer.builder()
-                .additionalKeys("pass", "passcode", "custom_token")
-                .mask("[MASKED]")
-                .build();
+    @DisplayName("防绕过：Query 与 Form 键经 URL 编码或带空白仍能准确脱敏")
+    void urlEncodedAndSpacedKeysAreSanitized() {
+        SensitiveDataSanitizer sanitizer = SensitiveDataSanitizer.defaults();
 
-        assertThat(custom.sanitizeQuery("pass=123&custom_token=abc&safe=ok"))
-                .isEqualTo("pass=[MASKED]&custom_token=[MASKED]&safe=ok");
+        assertThat(sanitizer.sanitizeQuery("pass%77ord=secret1&password%20=secret2&+token+=tk&safe=ok"))
+                .isEqualTo("pass%77ord=***&password%20=***&+token+=***&safe=ok");
 
-        byte[] form = "user=tom&passcode=999&secret=xyz".getBytes(StandardCharsets.UTF_8);
-        assertThat(custom.sanitizeBodySnippet(form, "application/x-www-form-urlencoded; charset=UTF-8"))
-                .isEqualTo("user=tom&passcode=[MASKED]&secret=[MASKED]");
+        byte[] form = "pass%77ord=secret1&user=tom".getBytes(StandardCharsets.UTF_8);
+        assertThat(sanitizer.sanitizeBodySnippet(form, "application/x-www-form-urlencoded"))
+                .isEqualTo("pass%77ord=***&user=tom");
+
+        // contentType == null 时对表单体保守兜底脱敏
+        assertThat(sanitizer.sanitizeBodySnippet(form, (String) null))
+                .isEqualTo("pass%77ord=***&user=tom");
     }
 
     @Test
-    @DisplayName("JSON 与表单请求体脱敏并按 UTF-8 字符边界安全截断至 2KB")
+    @DisplayName("支持追加业务自定义敏感键与含特殊字符（$ / \\）的掩码")
+    void customKeysAndSpecialCharMask() {
+        SensitiveDataSanitizer custom = SensitiveDataSanitizer.builder()
+                .additionalKeys("pass", "passcode", "custom_token")
+                .mask("$1\\MASKED")
+                .build();
+
+        assertThat(custom.sanitizeQuery("pass=123&custom_token=abc&safe=ok"))
+                .isEqualTo("pass=$1\\MASKED&custom_token=$1\\MASKED&safe=ok");
+
+        byte[] json = "{\"passcode\":8848,\"custom_token\":\"abc\"}".getBytes(StandardCharsets.UTF_8);
+        assertThat(custom.sanitizeBodySnippet(json, "application/json"))
+                .isEqualTo("{\"passcode\":\"$1\\MASKED\",\"custom_token\":\"$1\\MASKED\"}");
+    }
+
+    @Test
+    @DisplayName("JSON 字符串、数值与布尔标量脱敏并按 UTF-8 字符边界安全截断至 2KB")
     void bodySanitizationWithUtf8SafeTruncation() {
         SensitiveDataSanitizer sanitizer = SensitiveDataSanitizer.defaults();
 
-        byte[] json = "{\"user\":\"tom\",\"password\":\"p1\",\"apikey\":\"k1\",\"authorization\":\"Bearer z\"}"
+        byte[] json = "{\"user\":\"tom\",\"password\":\"p1\",\"token\":123456,\"secret\":true,\"apikey\":\"k1\"}"
                 .getBytes(StandardCharsets.UTF_8);
         String jsonSnippet = sanitizer.sanitizeBodySnippet(json, "application/json");
         assertThat(jsonSnippet)
                 .contains("\"user\":\"tom\"")
                 .contains("\"password\":\"***\"")
+                .contains("\"token\":\"***\"")
+                .contains("\"secret\":\"***\"")
                 .contains("\"apikey\":\"***\"")
-                .contains("\"authorization\":\"***\"")
-                .doesNotContain("p1", "k1", "Bearer z");
+                .doesNotContain("p1", "123456", "k1");
 
         byte[] chinese = ("{\"msg\":\"" + "星火工具集".repeat(300) + "\"}").getBytes(StandardCharsets.UTF_8);
         String truncated = sanitizer.sanitizeBodySnippet(chinese, "application/json");
@@ -74,13 +92,11 @@ class SensitiveDataSanitizerTest {
                 .maxBodySnippetBytes(32)
                 .build();
 
-        // 1. 转义引号 \" 不得提前结束匹配导致后半段明文泄露
         byte[] escaped = "{\"password\":\"ab\\\"cd\"}".getBytes(StandardCharsets.UTF_8);
         String sanitizedEscaped = sanitizer.sanitizeBodySnippet(escaped, "application/json");
         assertThat(sanitizedEscaped).isEqualTo("{\"password\":\"***\"}");
         assertThat(sanitizedEscaped).doesNotContain("ab", "cd");
 
-        // 2. 截断恰好落在敏感值中间（缺失闭合引号）也不得泄露前缀明文
         byte[] truncatedMidSecret = "{\"u\":\"1\",\"password\":\"super-secret-value-123456\"}"
                 .getBytes(StandardCharsets.UTF_8);
         String sanitizedTruncated = sanitizer.sanitizeBodySnippet(truncatedMidSecret, "application/json");

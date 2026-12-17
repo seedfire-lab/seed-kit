@@ -2,6 +2,7 @@ package cn.seedfire.kit.core.crypto;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -38,7 +39,6 @@ class AesGcmEnvelopeCipherTest {
         assertThat(cipher.decrypt(e1, "row-a").expose()).isEqualTo("test-plaintext-secret");
         assertThat(cipher.decrypt(e2, "row-a").toString()).isEqualTo("[REDACTED]");
 
-        // 空明文（12B IV + 0B ciphertext + 16B tag = 28B）可正常往返
         String emptyEnv = cipher.encrypt("", "row-empty");
         assertThat(cipher.decrypt(emptyEnv, "row-empty").expose()).isEmpty();
     }
@@ -72,8 +72,8 @@ class AesGcmEnvelopeCipherTest {
     }
 
     @Test
-    @DisplayName("多版本密钥环：旧版本密文可平滑解密，新版本用于加密")
-    void keyRingRotation() {
+    @DisplayName("多版本密钥环与显式 currentVersion 工厂")
+    void keyRingRotationAndExplicitVersion() {
         AesGcmEnvelopeCipher oldCipher = AesGcmEnvelopeCipher.fromKeySpec("v1:" + KEY_V1);
         String legacy = oldCipher.encrypt("legacy-secret", "acc-1");
 
@@ -82,6 +82,14 @@ class AesGcmEnvelopeCipherTest {
         assertThat(rotated.keyVersions()).containsExactly("v2", "v1");
         assertThat(rotated.encrypt("new-secret", "acc-1")).startsWith("v2:");
         assertThat(rotated.decrypt(legacy, "acc-1").expose()).isEqualTo("legacy-secret");
+
+        // 无序 HashMap + 显式指定 currentVersion
+        Map<String, byte[]> unordered = new HashMap<>();
+        unordered.put("v1", RAW_KEY_V1);
+        unordered.put("v2", RAW_KEY_V2);
+        AesGcmEnvelopeCipher explicit = AesGcmEnvelopeCipher.of("v2", unordered);
+        assertThat(explicit.currentVersion()).isEqualTo("v2");
+        assertThat(explicit.decrypt(legacy, "acc-1").expose()).isEqualTo("legacy-secret");
     }
 
     @Test
@@ -98,7 +106,7 @@ class AesGcmEnvelopeCipherTest {
     }
 
     @Test
-    @DisplayName("未知密钥版本与非法/过短信封（< 28B）返回准确 Reason")
+    @DisplayName("未知密钥版本、非法 Base64 与过短信封（< 28B）返回准确 Reason")
     void invalidEnvelopeAndUnknownVersion() {
         AesGcmEnvelopeCipher cipher = AesGcmEnvelopeCipher.fromKeySpec("v1:" + KEY_V1);
 
@@ -110,11 +118,14 @@ class AesGcmEnvelopeCipherTest {
                 .isInstanceOf(CryptoException.class)
                 .extracting(ex -> ((CryptoException) ex).reason())
                 .isEqualTo(CryptoException.Reason.INVALID_ENVELOPE);
+        assertThatThrownBy(() -> cipher.decrypt("v1:!!!not-base64!!!", "a"))
+                .isInstanceOf(CryptoException.class)
+                .extracting(ex -> ((CryptoException) ex).reason())
+                .isEqualTo(CryptoException.Reason.INVALID_ENVELOPE);
         assertThatThrownBy(() -> cipher.decrypt(null, "a"))
                 .isInstanceOf(CryptoException.class)
                 .extracting(ex -> ((CryptoException) ex).reason())
                 .isEqualTo(CryptoException.Reason.INVALID_ENVELOPE);
-        // 27 字节小于 12B IV + 16B GCM Tag
         assertThatThrownBy(() -> cipher.decrypt("v1:" + Base64.getEncoder().encodeToString(new byte[27]), "a"))
                 .isInstanceOf(CryptoException.class)
                 .extracting(ex -> ((CryptoException) ex).reason())
@@ -139,9 +150,11 @@ class AesGcmEnvelopeCipherTest {
     }
 
     @Test
-    @DisplayName("重复版本号、含冒号版本号或非法密钥长度均快速失败")
+    @DisplayName("仅分隔符、重复版本号、含空白/冒号版本号或非法密钥长度均快速失败")
     void invalidKeySpecAndDuplicateVersions() {
         String shortKey = Base64.getEncoder().encodeToString("short".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> AesGcmEnvelopeCipher.fromKeySpec(" , "))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AesGcmEnvelopeCipher.fromKeySpec("v1:" + shortKey))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AesGcmEnvelopeCipher.fromKeySpec("missing-colon"))
@@ -150,6 +163,10 @@ class AesGcmEnvelopeCipherTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Duplicate key version");
         assertThatThrownBy(() -> AesGcmEnvelopeCipher.of(Map.of("v1:bad", RAW_KEY_V1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AesGcmEnvelopeCipher.of(Map.of(" v1 ", RAW_KEY_V1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AesGcmEnvelopeCipher.of("v9", Map.of("v1", RAW_KEY_V1)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -24,7 +24,7 @@ public final class SecretValue {
         this.raw = raw;
     }
 
-    /** 构造一个 {@link SecretValue} 实例。 */
+    /** 构造一个 {@link SecretValue} 实例（允许传入 {@code null}，{@link #toString()} 依然返回 {@code [REDACTED]}）。 */
     public static SecretValue of(String raw) {
         return new SecretValue(raw);
     }

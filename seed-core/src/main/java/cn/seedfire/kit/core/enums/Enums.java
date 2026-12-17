@@ -17,12 +17,13 @@ public final class Enums {
     }
 
     /**
-     * 按精确名称解析枚举值（自动去除首尾空白）。
+     * 按精确名称解析枚举值（使用 {@link String#strip()} 去除首尾 Unicode 空白）。
      *
-     * @param type 目标枚举类型
+     * @param type 目标枚举类型（非 null）
      * @param raw  原始字符串（{@code null} 或纯空白返回 {@code null}）
      * @param <E>  枚举类型
      * @return 解析后的枚举常量，或 {@code null}
+     * @throws NullPointerException     {@code type} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
      */
     public static <E extends Enum<E>> E parse(Class<E> type, String raw) {
@@ -30,13 +31,14 @@ public final class Enums {
     }
 
     /**
-     * 按精确名称解析枚举值（自动去除首尾空白）。
+     * 按精确名称解析枚举值（使用 {@link String#strip()} 去除首尾 Unicode 空白）。
      *
-     * @param type      目标枚举类型
+     * @param type      目标枚举类型（非 null）
      * @param raw       原始字符串（{@code null} 或纯空白返回 {@code null}）
      * @param fieldName 字段或配置名（用于错误信息定位，可为 {@code null}）
      * @param <E>       枚举类型
      * @return 解析后的枚举常量，或 {@code null}
+     * @throws NullPointerException     {@code type} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
      */
     public static <E extends Enum<E>> E parse(Class<E> type, String raw, String fieldName) {
@@ -44,7 +46,7 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String normalized = raw.trim();
+        String normalized = raw.strip();
         for (E constant : constants) {
             if (constant.name().equals(normalized)) {
                 return constant;
@@ -54,13 +56,14 @@ public final class Enums {
     }
 
     /**
-     * 忽略大小写解析枚举值（自动去除首尾空白，严格使用 {@link Locale#ROOT} 匹配）。
+     * 忽略大小写解析枚举值（使用 {@link String#strip()} 与 {@link Locale#ROOT} 匹配）。
      *
-     * @param type      目标枚举类型
+     * @param type      目标枚举类型（非 null）
      * @param raw       原始字符串（{@code null} 或纯空白返回 {@code null}）
      * @param fieldName 字段或配置名（用于错误信息定位，可为 {@code null}）
      * @param <E>       枚举类型
      * @return 解析后的枚举常量，或 {@code null}
+     * @throws NullPointerException     {@code type} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 非法枚举值或 {@code type} 非具体枚举类型时抛出
      */
     public static <E extends Enum<E>> E parseIgnoreCase(Class<E> type, String raw, String fieldName) {
@@ -68,7 +71,7 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String normalized = raw.trim();
+        String normalized = raw.strip();
         String upper = normalized.toUpperCase(Locale.ROOT);
         for (E constant : constants) {
             if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
@@ -86,7 +89,7 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return Optional.empty();
         }
-        String normalized = raw.trim();
+        String normalized = raw.strip();
         for (E constant : constants) {
             if (constant.name().equals(normalized)) {
                 return Optional.of(constant);
@@ -103,7 +106,7 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return Optional.empty();
         }
-        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        String upper = raw.strip().toUpperCase(Locale.ROOT);
         for (E constant : constants) {
             if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
                 return Optional.of(constant);

@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * ULID（Universally Unique Lexicographically Sortable Identifier）生成器与校验工具。
@@ -14,7 +15,7 @@ import java.util.Random;
  * <ul>
  *   <li>字典序近似时间序，适合作为链路追踪 ID、日志排序键与分布式主键；</li>
  *   <li>同一毫秒内多次生成不保证严格单调递增（随机位独立生成）；</li>
- *   <li>默认采用 {@link ThreadLocal} 隔离的 {@link SecureRandom}，避免高并发场景下的锁竞争；</li>
+ *   <li>默认采用固定 16 分片的 {@link SecureRandom} 池，兼顾高并发低锁竞争与虚拟线程（Virtual Threads）友好性；</li>
  *   <li>纯 JDK 零依赖，支持注入 {@link Clock} 与 {@link Random} 以便单元测试。</li>
  * </ul>
  */
@@ -26,11 +27,13 @@ public final class Ulid {
     /** 最大支持时间戳（48-bit 无符号整数上限：{@code 2^48 - 1}）。 */
     public static final long MAX_TIMESTAMP = (1L << 48) - 1L;
 
+    private static final int RANDOM_POOL_SIZE = 16;
+
     private static final char[] ENCODING = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
 
     private static final byte[] DECODING = new byte[128];
 
-    private static final ThreadLocal<SecureRandom> THREAD_RANDOM = ThreadLocal.withInitial(SecureRandom::new);
+    private static final SecureRandom[] RANDOM_POOL = new SecureRandom[RANDOM_POOL_SIZE];
 
     static {
         Arrays.fill(DECODING, (byte) -1);
@@ -41,19 +44,22 @@ public final class Ulid {
                 DECODING[Character.toLowerCase(c)] = (byte) i;
             }
         }
+        for (int i = 0; i < RANDOM_POOL_SIZE; i++) {
+            RANDOM_POOL[i] = new SecureRandom();
+        }
     }
 
     private Ulid() {
     }
 
-    /** 使用系统时钟与线程本地 {@link SecureRandom} 生成一个新的 26 位 ULID 字符串。 */
+    /** 使用系统时钟与默认分片 {@link SecureRandom} 生成一个新的 26 位 ULID 字符串。 */
     public static String next() {
-        return next(System.currentTimeMillis(), THREAD_RANDOM.get());
+        return next(System.currentTimeMillis(), defaultRandom());
     }
 
-    /** 使用指定毫秒时间戳与线程本地 {@link SecureRandom} 生成 ULID。 */
+    /** 使用指定毫秒时间戳与默认分片 {@link SecureRandom} 生成 ULID。 */
     public static String fromTimestamp(long epochMillis) {
-        return next(epochMillis, THREAD_RANDOM.get());
+        return next(epochMillis, defaultRandom());
     }
 
     /** 使用指定时钟与随机源生成 ULID（便于测试或定制随机源）。 */
@@ -147,5 +153,9 @@ public final class Ulid {
             hi >>>= 5;
         }
         return new String(out);
+    }
+
+    private static SecureRandom defaultRandom() {
+        return RANDOM_POOL[ThreadLocalRandom.current().nextInt(RANDOM_POOL_SIZE)];
     }
 }

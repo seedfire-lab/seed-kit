@@ -46,9 +46,17 @@ class CanonicalRequestSignerTest {
     }
 
     @Test
-    @DisplayName("非法百分号编码抛出 CryptoException(INVALID_ENCODING)")
+    @DisplayName("非法百分号编码与非法 UTF-8 字节（%FF）均抛出 CryptoException(INVALID_ENCODING)")
     void invalidPercentEncodingThrowsCryptoException() {
         assertThatThrownBy(() -> signer.canonicalQuery("k=%ZZ"))
+                .isInstanceOf(CryptoException.class)
+                .extracting(ex -> ((CryptoException) ex).reason())
+                .isEqualTo(CryptoException.Reason.INVALID_ENCODING);
+        assertThatThrownBy(() -> signer.canonicalQuery("k=%F"))
+                .isInstanceOf(CryptoException.class)
+                .extracting(ex -> ((CryptoException) ex).reason())
+                .isEqualTo(CryptoException.Reason.INVALID_ENCODING);
+        assertThatThrownBy(() -> signer.canonicalQuery("k=%FF"))
                 .isInstanceOf(CryptoException.class)
                 .extracting(ex -> ((CryptoException) ex).reason())
                 .isEqualTo(CryptoException.Reason.INVALID_ENCODING);

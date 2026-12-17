@@ -1,5 +1,7 @@
 package cn.seedfire.kit.core.security;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -20,11 +22,13 @@ import cn.seedfire.kit.core.text.TextTruncators;
  *
  * <p><b>安全增强</b>：
  * <ul>
- *   <li>JSON 字符串脱敏支持值内含转义引号（{@code \"}），防止敏感值在转义符后半段泄露；</li>
- *   <li>JSON 摘要在达到字节上限被截断、缺失末尾闭合引号时，依然对已出现的敏感值前缀执行脱敏。</li>
+ *   <li>Query 与 Form 键在匹配前会执行 URL 解码与去空白，防止通过 {@code pass%77ord}、{@code password } 等形式绕过；</li>
+ *   <li>JSON 字符串脱敏支持值内含转义引号（{@code \"}）及 2KB 截断导致末尾闭合引号缺失的场景，同时覆盖数字与布尔标量值；</li>
+ *   <li>当 {@code contentType} 为 {@code null} 或未知且摘要非 JSON 起始符（{@code &#123;} / {@code [}）时，额外执行表单键值兜底脱敏。</li>
  * </ul>
  *
- * <p><b>注意</b>：正则脱敏定位为日志/审计防泄露兜底，不替代强结构化字段脱敏。
+ * <p><b>已知边界</b>：定位为纯 JDK 轻量日志防泄露兜底，不做完整 JSON AST 递归解析；不处理 JSON 嵌套对象/数组整块脱敏或
+ * JSON Unicode 转义键名，强合规场景请配合结构化序列化脱敏。
  */
 public final class SensitiveDataSanitizer {
 
@@ -53,8 +57,8 @@ public final class SensitiveDataSanitizer {
     private final String quotedMask;
     private final int maxQueryLength;
     private final int maxBodySnippetBytes;
-    private final Pattern jsonPattern;
-    private final Pattern formPattern;
+    private final Pattern jsonStringPattern;
+    private final Pattern jsonScalarPattern;
 
     private SensitiveDataSanitizer(Set<String> sensitiveKeys,
                                    String mask,
@@ -66,17 +70,18 @@ public final class SensitiveDataSanitizer {
         this.maxQueryLength = maxQueryLength;
         this.maxBodySnippetBytes = maxBodySnippetBytes;
         if (sensitiveKeys.isEmpty()) {
-            this.jsonPattern = null;
-            this.formPattern = null;
+            this.jsonStringPattern = null;
+            this.jsonScalarPattern = null;
         } else {
             String alternation = sensitiveKeys.stream()
                     .map(Pattern::quote)
                     .collect(Collectors.joining("|"));
             // 兼容 JSON 字符串内转义字符（\" / \\）及截断在敏感值中间缺失闭合引号（$）的场景
-            this.jsonPattern = Pattern.compile(
+            this.jsonStringPattern = Pattern.compile(
                     "(?i)(\\x22(?:" + alternation + ")\\x22\\s*:\\s*\\x22)((?:\\\\.|[^\\\\\\x22])*)(\\x22|$)");
-            this.formPattern = Pattern.compile(
-                    "(?i)(^|&)((?:" + alternation + ")=)([^&]*)");
+            // 兼容 JSON 数值与布尔敏感字段（如 {"passcode": 8848}）
+            this.jsonScalarPattern = Pattern.compile(
+                    "(?i)(\\x22(?:" + alternation + ")\\x22\\s*:\\s*)(-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false)(?=[\\s,}\\]]|$)");
         }
     }
 
@@ -90,48 +95,45 @@ public final class SensitiveDataSanitizer {
         return new Builder();
     }
 
-    /** 脱敏 Query 字符串并安全截断至 {@link #maxQueryLength()}。 */
+    /** 脱敏 Query 字符串并安全截断至 {@link #maxQueryLength()}（达到上限后提前停止构造）。 */
     public String sanitizeQuery(String rawQuery) {
         if (rawQuery == null || rawQuery.isEmpty()) {
             return null;
         }
-        StringBuilder sb = new StringBuilder(Math.min(rawQuery.length(), maxQueryLength));
-        for (String pair : rawQuery.split("&")) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int idx = pair.indexOf('=');
-            String key = idx < 0 ? pair : pair.substring(0, idx);
-            if (sb.length() > 0) {
-                sb.append('&');
-            }
-            if (sensitiveKeys.contains(key.toLowerCase(Locale.ROOT))) {
-                sb.append(key).append('=').append(mask);
-            } else {
-                sb.append(pair);
-            }
-        }
-        return TextTruncators.truncate(sb.toString(), maxQueryLength);
+        return sanitizeFormPairs(rawQuery, maxQueryLength);
     }
 
     /**
      * 按 Content-Type 脱敏请求体字节并按 UTF-8 字符边界安全截断至 {@link #maxBodySnippetBytes()}。
      *
      * @param body        原始请求体字节（{@code null} 或空数组返回 {@code null}）
-     * @param contentType HTTP {@code Content-Type} 头值（可为 {@code null}，包含
-     *                    {@code application/x-www-form-urlencoded} 时按表单脱敏，否则按 JSON 脱敏）
+     * @param contentType HTTP {@code Content-Type} 头值（可为 {@code null}；包含
+     *                    {@code application/x-www-form-urlencoded} 时按表单脱敏；
+     *                    为 {@code null} 且内容不以 JSON 起始符开头时同时执行表单兜底）
      */
     public String sanitizeBodySnippet(byte[] body, String contentType) {
-        boolean formEncoded = contentType != null
-                && contentType.toLowerCase(Locale.ROOT).contains(FORM_URLENCODED_TOKEN);
-        return sanitizeBodySnippet(body, formEncoded);
+        if (body == null || body.length == 0) {
+            return null;
+        }
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains(FORM_URLENCODED_TOKEN)) {
+            return sanitizeBodySnippet(body, true);
+        }
+        String text = TextTruncators.truncateUtf8(body, maxBodySnippetBytes);
+        String jsonSanitized = sanitizeJsonText(text);
+        if (contentType == null || contentType.isBlank()) {
+            String stripped = jsonSanitized.stripLeading();
+            if (!stripped.startsWith("{") && !stripped.startsWith("[") && jsonSanitized.indexOf('=') >= 0) {
+                return sanitizeFormPairs(jsonSanitized, Integer.MAX_VALUE);
+            }
+        }
+        return jsonSanitized;
     }
 
     /**
      * 脱敏请求体字节并按 UTF-8 字符边界安全截断。
      *
      * @param body        原始请求体字节
-     * @param formEncoded {@code true} 按表单键值对脱敏；{@code false} 按 JSON 字符串字段脱敏
+     * @param formEncoded {@code true} 按表单键值对脱敏；{@code false} 按 JSON 字段脱敏
      */
     public String sanitizeBodySnippet(byte[] body, boolean formEncoded) {
         if (body == null || body.length == 0) {
@@ -139,9 +141,80 @@ public final class SensitiveDataSanitizer {
         }
         String text = TextTruncators.truncateUtf8(body, maxBodySnippetBytes);
         if (formEncoded) {
-            return formPattern == null ? text : formPattern.matcher(text).replaceAll("$1$2" + quotedMask);
+            return sanitizeFormPairs(text, Integer.MAX_VALUE);
         }
-        return jsonPattern == null ? text : jsonPattern.matcher(text).replaceAll("$1" + quotedMask + "$3");
+        return sanitizeJsonText(text);
+    }
+
+    private String sanitizeJsonText(String text) {
+        if (jsonStringPattern == null) {
+            return text;
+        }
+        String result = jsonStringPattern.matcher(text).replaceAll("$1" + quotedMask + "$3");
+        return jsonScalarPattern.matcher(result).replaceAll("$1\"" + quotedMask + "\"");
+    }
+
+    private String sanitizeFormPairs(String raw, int maxLen) {
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), Math.min(maxLen, 512)));
+        int start = 0;
+        int len = raw.length();
+        while (start <= len && sb.length() < maxLen) {
+            int amp = raw.indexOf('&', start);
+            int end = amp < 0 ? len : amp;
+            if (end > start) {
+                String pair = raw.substring(start, end);
+                int eq = pair.indexOf('=');
+                String rawKey = eq < 0 ? pair : pair.substring(0, eq);
+                if (sb.length() > 0) {
+                    sb.append('&');
+                }
+                if (isSensitiveKey(rawKey)) {
+                    sb.append(rawKey).append('=').append(mask);
+                } else {
+                    sb.append(pair);
+                }
+            }
+            if (amp < 0) {
+                break;
+            }
+            start = amp + 1;
+        }
+        return maxLen == Integer.MAX_VALUE ? sb.toString() : TextTruncators.truncate(sb.toString(), maxLen);
+    }
+
+    private boolean isSensitiveKey(String rawKey) {
+        if (sensitiveKeys.isEmpty() || rawKey == null || rawKey.isEmpty()) {
+            return false;
+        }
+        String normalized = decodePercentLenient(rawKey).strip().toLowerCase(Locale.ROOT);
+        return sensitiveKeys.contains(normalized);
+    }
+
+    /** 宽松解码百分号编码与 '+'（解码失败保留原字符，绝不抛异常影响日志记录）。 */
+    private static String decodePercentLenient(String raw) {
+        if (raw.indexOf('%') < 0 && raw.indexOf('+') < 0) {
+            return raw;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '+') {
+                out.write(' ');
+            } else if (c == '%' && i + 2 < raw.length()) {
+                int hi = Character.digit(raw.charAt(i + 1), 16);
+                int lo = Character.digit(raw.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi << 4) | lo);
+                    i += 2;
+                    continue;
+                }
+                out.write('%');
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     public Set<String> sensitiveKeys() {
@@ -227,7 +300,7 @@ public final class SensitiveDataSanitizer {
 
         private void addNormalizedKey(String key) {
             if (key != null && !key.isBlank()) {
-                keys.add(key.trim().toLowerCase(Locale.ROOT));
+                keys.add(key.strip().toLowerCase(Locale.ROOT));
             }
         }
     }

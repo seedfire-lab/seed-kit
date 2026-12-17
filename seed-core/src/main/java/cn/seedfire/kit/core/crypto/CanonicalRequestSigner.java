@@ -1,6 +1,10 @@
 package cn.seedfire.kit.core.crypto;
 
-import java.net.URLDecoder;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.MessageDigest;
@@ -30,8 +34,9 @@ import cn.seedfire.kit.core.security.SecretValue;
  * {BODY_SHA256_LOWER_HEX}
  * }</pre>
  *
- * <p><b>Query 规范化契约</b>：原始查询串按表单语义解码（{@code +} 视为空格），随后对 Key/Value
- * 分别做 RFC 3986 百分号编码（空格编码为 {@code %20}），按 {@code (encodedKey, encodedValue)}
+ * <p><b>Query 规范化契约</b>：原始查询串按表单语义执行<b>严格 UTF-8</b> 百分号解码（{@code +} 视为空格，
+ * 非法百分号序列或非法 UTF-8 字节如 {@code %FF} 均拒绝并抛出 {@link CryptoException}），
+ * 随后对 Key/Value 分别做 RFC 3986 百分号编码（空格编码为 {@code %20}），按 {@code (encodedKey, encodedValue)}
  * 字典序升序排列并以 {@code =} 与 {@code &} 拼接；无参数时为空串。
  *
  * <p><b>签名与验签</b>：{@code LowercaseHex(HMAC-SHA256(secretKey, canonicalRequest))}，
@@ -67,7 +72,7 @@ public class CanonicalRequestSigner {
     /**
      * 规范化 Query 字符串。
      *
-     * @throws CryptoException 查询参数包含非法百分号编码时抛出（{@link CryptoException.Reason#INVALID_ENCODING}）
+     * @throws CryptoException 查询参数包含非法百分号编码或非法 UTF-8 字节时抛出（{@link CryptoException.Reason#INVALID_ENCODING}）
      */
     public String canonicalQuery(String rawQuery) {
         if (rawQuery == null || rawQuery.isEmpty()) {
@@ -81,7 +86,7 @@ public class CanonicalRequestSigner {
             int idx = pair.indexOf('=');
             String rawKey = idx < 0 ? pair : pair.substring(0, idx);
             String rawValue = idx < 0 ? "" : pair.substring(idx + 1);
-            pairs.add(new String[]{rfc3986Encode(decode(rawKey)), rfc3986Encode(decode(rawValue))});
+            pairs.add(new String[]{rfc3986Encode(decodeStrictUtf8(rawKey)), rfc3986Encode(decodeStrictUtf8(rawValue))});
         }
         pairs.sort(Comparator.<String[], String>comparing(p -> p[0]).thenComparing(p -> p[1]));
 
@@ -156,12 +161,44 @@ public class CanonicalRequestSigner {
                 || c == '-' || c == '.' || c == '_' || c == '~';
     }
 
-    private static String decode(String raw) {
+    /**
+     * 表单语义严格 UTF-8 解码：拒绝残缺/非法百分号编码以及非法 UTF-8 字节序列（防止静默替换为 U+FFFD 引发签名碰撞）。
+     */
+    private static String decodeStrictUtf8(String raw) {
+        if (raw.indexOf('%') < 0 && raw.indexOf('+') < 0) {
+            return raw;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '+') {
+                out.write(' ');
+            } else if (c == '%') {
+                if (i + 2 >= raw.length()) {
+                    throw new CryptoException(
+                            CryptoException.Reason.INVALID_ENCODING, "Incomplete percent-encoding in query parameter");
+                }
+                int hi = Character.digit(raw.charAt(i + 1), 16);
+                int lo = Character.digit(raw.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new CryptoException(
+                            CryptoException.Reason.INVALID_ENCODING, "Invalid hex digit in percent-encoding");
+                }
+                out.write((hi << 4) | lo);
+                i += 2;
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+            }
+        }
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
         try {
-            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException ex) {
+            return decoder.decode(ByteBuffer.wrap(out.toByteArray())).toString();
+        } catch (CharacterCodingException ex) {
             throw new CryptoException(
-                    CryptoException.Reason.INVALID_ENCODING, "Invalid percent-encoding in query parameter", ex);
+                    CryptoException.Reason.INVALID_ENCODING, "Invalid UTF-8 byte sequence in query parameter", ex);
         }
     }
 

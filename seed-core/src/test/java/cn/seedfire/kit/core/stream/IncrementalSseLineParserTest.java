@@ -40,18 +40,38 @@ class IncrementalSseLineParserTest {
     }
 
     @Test
-    @DisplayName("支持 CRLF、末尾无换行残留行，以及超长行丢弃计数")
-    void crlfTrailingLineAndOverflowGuard() {
-        IncrementalSseLineParser parser = new IncrementalSseLineParser(32);
+    @DisplayName("支持单独 CR、跨 Chunk CRLF，以及按 SSE 规范仅剥离单个前导空格并保留有效空白")
+    void standaloneCrCrossChunkCrlfAndSingleSpaceStripping() {
+        List<String> payloads = new ArrayList<>();
+        IncrementalSseLineParser parser = new IncrementalSseLineParser(64, payloads::add);
 
-        String stream = "data: " + "x".repeat(50) + "\r\n" // 超出 32B 上限应被安全忽略并计数
-                + "event: message\r\n"
-                + "data: ok-trailing"; // 无尾换行，由 finish() 冲刷
-        parser.feed(stream.getBytes(StandardCharsets.UTF_8));
+        // 1. 单独 \r 作为行结束符
+        parser.feed("data: hello\rdata:  leading-and-trailing  \r".getBytes(StandardCharsets.UTF_8));
+        // 2. 跨 Chunk 的 \r\n 不应多刷出空行或吞掉下一行
+        parser.feed("data:third\r".getBytes(StandardCharsets.UTF_8));
+        parser.feed("\ndata: fourth\n".getBytes(StandardCharsets.UTF_8));
         parser.finish();
 
-        assertThat(parser.dataLineCount()).isEqualTo(1L);
+        assertThat(payloads).containsExactly("hello", " leading-and-trailing  ", "third", "fourth");
+        assertThat(parser.dataLineCount()).isEqualTo(4L);
+    }
+
+    @Test
+    @DisplayName("恰好等于 maxLineBytes 正常解析，跨 Chunk 超长行安全丢弃并计数")
+    void exactMaxLineBytesAndCrossChunkOverflow() {
+        IncrementalSseLineParser parser = new IncrementalSseLineParser(16);
+
+        // "data: 0123456789" 恰好 16 字节 -> 应完整保留
+        parser.feed("data: 0123456789\n".getBytes(StandardCharsets.UTF_8));
+        // 跨 Chunk 超过 16 字节 -> 应丢弃并计数 +1
+        parser.feed("data: 1234567890".getBytes(StandardCharsets.UTF_8));
+        parser.feed("overflow\r\n".getBytes(StandardCharsets.UTF_8));
+        // 末尾无换行残留行
+        parser.feed("data: tail".getBytes(StandardCharsets.UTF_8));
+        parser.finish();
+
+        assertThat(parser.dataLineCount()).isEqualTo(2L);
         assertThat(parser.overflowedLineCount()).isEqualTo(1L);
-        assertThat(parser.lastDataPayload()).isEqualTo("ok-trailing");
+        assertThat(parser.lastDataPayload()).isEqualTo("tail");
     }
 }

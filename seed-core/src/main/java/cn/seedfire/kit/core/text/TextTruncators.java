@@ -49,10 +49,10 @@ public final class TextTruncators {
     }
 
     /**
-     * 按字符长度安全截断字符串，避免切断 UTF-16 高低代理对。
+     * 按 UTF-16 {@code char}（code unit）长度安全截断字符串，避免切断高低代理对（如 1 个 Emoji 占 2 个 {@code char}）。
      *
      * @param value     原始字符串（{@code null} 返回 {@code null}）
-     * @param maxLength 最大字符长度（{@code <= 0} 返回空串）
+     * @param maxLength 最大 UTF-16 {@code char} 长度（{@code <= 0} 返回空串）
      */
     public static String truncate(String value, int maxLength) {
         if (value == null) {
