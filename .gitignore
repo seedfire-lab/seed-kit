@@ -1,0 +1,67 @@
+# ================================
+# Java / Maven
+# ================================
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# ================================
+# Secrets & Local Config
+# ================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.crt
+*.asc
+docs-local
+
+# ================================
+# Logs & Temp
+# ================================
+logs/
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+
+# ================================
+# IDE & Editors
+# ================================
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+.vscode/
+!.vscode/extensions.json
+.workbuddy/
+.classpath
+.project
+.settings/
+
+# ================================
+# OS Generated Files
+# ================================
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
