@@ -3,8 +3,8 @@
   SeedKit 存量项目（Spring Boot 2.x / 3.x 早期版本，如若依系 SeedMind / SeedAGV）基础单行 JSON 兼容模板。
   说明与边界：
     1. 零额外日志编码器依赖，对引号、反斜杠、\r、\n、\t 执行 JSON 转义，保证输出符合 RFC 8259 单行 JSON 规范；
-    2. 属于轻量降级兼容方案：exception 仅输出 stack 字段，且不包含 LogMessageSanitizer 自动脱敏
-       （完整字段契约与自动脱敏请使用 Spring Boot 3.4+/4.2+ 原生 SeedJsonLogFormatter）。
+    2. 属于轻量降级兼容方案：exception 仅输出 stack 字段（不含 type/message、spanId 与 extra），
+       且不包含 LogMessageSanitizer 自动脱敏（完整字段契约与自动脱敏请使用 Spring Boot 3.4+/4.2+ 原生 SeedJsonLogFormatter）。
   使用方式：在业务项目 logback-spring.xml 中 <include resource="logback-seed-compat.xml"/>。
 -->
 <included>

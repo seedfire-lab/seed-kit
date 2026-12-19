@@ -31,7 +31,8 @@ import cn.seedfire.kit.core.trace.TraceIds;
  * {@code message}、{@code exception{type,message,stack}}、{@code extra}。
  *
  * <p><b>配置说明</b>：本类由 Spring Boot 日志系统在应用容器初始化前通过 {@link Environment} 实例化，
- * 脱敏与截断行为直接读取 {@code seed.logging.*} 配置项（不经由 Spring 容器中的自定义 {@link LogMessageSanitizer} Bean 覆盖）。
+ * 脱敏与截断行为直接读取 {@code seed.logging.*} 配置项（不经由 Spring 容器中的自定义 {@link LogMessageSanitizer} Bean 覆盖）；
+ * {@code extra} 保留 MDC / SLF4J Fluent API 原始键名不做热路径重命名，业务写入键名应遵循 {@code camelCase} 约定。
  */
 public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggingEvent> {
 
