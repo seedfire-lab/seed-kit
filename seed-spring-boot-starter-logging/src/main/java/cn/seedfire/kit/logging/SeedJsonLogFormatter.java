@@ -58,12 +58,18 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
      * @param environment Spring 环境对象（可为 {@code null}）
      */
     public SeedJsonLogFormatter(Environment environment) {
+        this(environment, SeedLogSanitizerFactory.bindProperties(environment));
+    }
+
+    private SeedJsonLogFormatter(Environment environment, SeedLoggingProperties properties) {
         this(
-                resolveService(environment),
-                resolveEnv(environment),
+                resolveService(environment, properties),
+                resolveEnv(environment, properties),
                 ZoneId.systemDefault(),
-                resolveAbbreviateLength(environment),
-                SeedLogSanitizerFactory.fromEnvironment(environment));
+                properties.getLoggerAbbreviateLength() > 0
+                        ? properties.getLoggerAbbreviateLength()
+                        : DEFAULT_LOGGER_ABBREVIATE_LENGTH,
+                SeedLogSanitizerFactory.fromProperties(properties));
     }
 
     private SeedJsonLogFormatter(String service,
@@ -170,7 +176,9 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         }
         if (hasKv) {
             for (KeyValuePair pair : kvPairs) {
-                if (pair == null || pair.key == null || pair.key.isBlank() || pair.value == null) {
+                if (pair == null || pair.key == null || pair.key.isBlank() || pair.value == null
+                        || TraceIds.MDC_TRACE_ID.equals(pair.key)
+                        || TraceIds.MDC_SPAN_ID.equals(pair.key)) {
                     continue;
                 }
                 extra.put(pair.key, sanitizeExtraValue(pair.key, pair.value));
@@ -202,28 +210,25 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         return value != null ? value : "";
     }
 
-    private static String resolveService(Environment environment) {
-        if (environment == null) {
-            return DEFAULT_SERVICE;
+    private static String resolveService(Environment environment, SeedLoggingProperties properties) {
+        if (properties != null && properties.getService() != null && !properties.getService().isBlank()) {
+            return properties.getService().strip();
         }
-        String explicit = environment.getProperty("seed.logging.service");
-        if (explicit != null && !explicit.isBlank()) {
-            return explicit.strip();
-        }
-        String appName = environment.getProperty("spring.application.name");
-        if (appName != null && !appName.isBlank()) {
-            return appName.strip();
+        if (environment != null) {
+            String appName = environment.getProperty("spring.application.name");
+            if (appName != null && !appName.isBlank()) {
+                return appName.strip();
+            }
         }
         return DEFAULT_SERVICE;
     }
 
-    private static String resolveEnv(Environment environment) {
+    private static String resolveEnv(Environment environment, SeedLoggingProperties properties) {
+        if (properties != null && properties.getEnv() != null && !properties.getEnv().isBlank()) {
+            return properties.getEnv().strip();
+        }
         if (environment == null) {
             return DEFAULT_ENV;
-        }
-        String explicit = environment.getProperty("seed.logging.env");
-        if (explicit != null && !explicit.isBlank()) {
-            return explicit.strip();
         }
         String[] activeProfiles = environment.getActiveProfiles();
         if (activeProfiles.length == 0) {
@@ -243,13 +248,5 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
             }
         }
         return DEFAULT_ENV;
-    }
-
-    private static int resolveAbbreviateLength(Environment environment) {
-        if (environment == null) {
-            return DEFAULT_LOGGER_ABBREVIATE_LENGTH;
-        }
-        Integer configured = environment.getProperty("seed.logging.logger-abbreviate-length", Integer.class);
-        return (configured != null && configured > 0) ? configured : DEFAULT_LOGGER_ABBREVIATE_LENGTH;
     }
 }

@@ -44,6 +44,7 @@ public class SeedLoggingEnvironmentPostProcessor implements EnvironmentPostProce
         }
 
         if (!defaults.isEmpty()) {
+            // 必须使用 addLast 而非 addFirst，确保业务侧 application.yml / 环境变量 / 命令行显式配置永远优先
             environment.getPropertySources().addLast(new MapPropertySource(PROPERTY_SOURCE_NAME, defaults));
         }
     }

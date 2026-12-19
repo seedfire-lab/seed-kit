@@ -57,6 +57,18 @@ class SeedLoggingAutoConfigurationTest {
     }
 
     @Test
+    void disablesScheduledTraceCustomizersIndependently() {
+        contextRunner
+                .withPropertyValues("seed.logging.scheduled-trace-enabled=false")
+                .run(context -> {
+                    assertThat(context).hasSingleBean(LogMessageSanitizer.class);
+                    assertThat(context).hasSingleBean(TaskDecorator.class);
+                    assertThat(context).doesNotHaveBean(ThreadPoolTaskSchedulerCustomizer.class);
+                    assertThat(context).doesNotHaveBean(SimpleAsyncTaskSchedulerCustomizer.class);
+                });
+    }
+
+    @Test
     void mdcTaskDecoratorPropagatesParentContextAndRestoresWorkerContext() {
         MdcTaskDecorator decorator = new MdcTaskDecorator();
 

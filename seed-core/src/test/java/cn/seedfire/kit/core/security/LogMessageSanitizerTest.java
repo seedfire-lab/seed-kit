@@ -110,6 +110,12 @@ class LogMessageSanitizerTest {
         assertThat(truncatedBoundary).isEqualTo("prefix_1234_138****7");
         assertThat(truncatedBoundary).doesNotContain("9988");
 
+        // 裸 JWT 横跨截断边界时，因 512B 预留窗口完整命中后再截断，不暴露明文 Header/Payload
+        String boundaryJwt = "tok=" + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMzQ1Njc4OTAifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        String truncatedJwt = small.sanitizeMessage(boundaryJwt);
+        assertThat(truncatedJwt.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(20);
+        assertThat(truncatedJwt).isEqualTo("tok=***").doesNotContain("eyJhbGci");
+
         String stack = "java.lang.IllegalStateException: password=superSecretValue\n"
                 + "\tat cn.seedfire.demo.Service.run(Service.java:42)\n"
                 + "\tat cn.seedfire.demo.Main.main(Main.java:10)";

@@ -45,6 +45,7 @@ public class SeedLoggingAutoConfiguration {
 
     @Bean
     @ConditionalOnClass(ThreadPoolTaskScheduler.class)
+    @ConditionalOnProperty(prefix = "seed.logging", name = "scheduled-trace-enabled", havingValue = "true", matchIfMissing = true)
     public ThreadPoolTaskSchedulerCustomizer seedThreadPoolTaskSchedulerCustomizer() {
         ScheduledTraceTaskDecorator decorator = new ScheduledTraceTaskDecorator();
         return scheduler -> scheduler.setTaskDecorator(decorator);
@@ -52,6 +53,7 @@ public class SeedLoggingAutoConfiguration {
 
     @Bean
     @ConditionalOnClass(SimpleAsyncTaskScheduler.class)
+    @ConditionalOnProperty(prefix = "seed.logging", name = "scheduled-trace-enabled", havingValue = "true", matchIfMissing = true)
     public SimpleAsyncTaskSchedulerCustomizer seedSimpleAsyncTaskSchedulerCustomizer() {
         ScheduledTraceTaskDecorator decorator = new ScheduledTraceTaskDecorator();
         return scheduler -> scheduler.setTaskDecorator(decorator);

@@ -36,13 +36,19 @@ final class SeedLogSanitizerFactory {
                 .build();
     }
 
+    static SeedLoggingProperties bindProperties(Environment environment) {
+        if (environment == null) {
+            return new SeedLoggingProperties();
+        }
+        return Binder.get(environment)
+                .bind("seed.logging", SeedLoggingProperties.class)
+                .orElseGet(SeedLoggingProperties::new);
+    }
+
     static LogMessageSanitizer fromEnvironment(Environment environment) {
         if (environment == null) {
             return LogMessageSanitizer.defaults();
         }
-        SeedLoggingProperties properties = Binder.get(environment)
-                .bind("seed.logging", SeedLoggingProperties.class)
-                .orElseGet(SeedLoggingProperties::new);
-        return fromProperties(properties);
+        return fromProperties(bindProperties(environment));
     }
 }

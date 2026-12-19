@@ -42,6 +42,7 @@ public final class MdcTraceThreadLocalAccessor implements ThreadLocalAccessor<St
         }
     }
 
+    /** 必须覆写无参重载：Micrometer Context Propagation 1.x 默认实现会抛 UnsupportedOperationException。 */
     @Override
     public void setValue() {
         MDC.remove(this.mdcKey);
@@ -56,6 +57,7 @@ public final class MdcTraceThreadLocalAccessor implements ThreadLocalAccessor<St
         }
     }
 
+    /** 必须覆写无参重载，与 {@link #setValue()} 一致，确保快照恢复时安全移除当前 MDC 键。 */
     @Override
     public void restore() {
         MDC.remove(this.mdcKey);

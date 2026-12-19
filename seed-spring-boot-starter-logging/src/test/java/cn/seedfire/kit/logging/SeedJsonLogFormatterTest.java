@@ -161,11 +161,17 @@ class SeedJsonLogFormatterTest {
         Logger logger = loggerContext.getLogger("cn.seedfire.ops.AuditLogger");
         LoggingEvent event = new LoggingEvent(Logger.FQCN, logger, Level.INFO, "Audit fallback", null, null);
         event.setThreadName("worker-1");
-        event.setKeyValuePairs(List.of(new KeyValuePair("auditFallback", true)));
+        event.setKeyValuePairs(List.of(
+                new KeyValuePair(TraceIds.MDC_TRACE_ID, "dup-trace-should-skip"),
+                new KeyValuePair(TraceIds.MDC_SPAN_ID, "dup-span-should-skip"),
+                new KeyValuePair("auditFallback", true)));
 
         String json = formatter.format(event);
 
-        assertThat(json).contains("\"extra\":{\"auditFallback\":true}");
+        assertThat(json)
+                .contains("\"extra\":{\"auditFallback\":true}")
+                .doesNotContain("dup-trace-should-skip")
+                .doesNotContain("dup-span-should-skip");
     }
 
     @Test

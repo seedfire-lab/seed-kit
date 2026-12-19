@@ -31,8 +31,8 @@ public final class LogMessageSanitizer {
     /** 默认异常堆栈最大 UTF-8 字节数（4KB）。 */
     public static final int DEFAULT_MAX_STACK_TRACE_BYTES = 4096;
 
-    /** 预截断额外预留窗口字节数，防止横跨截断边界的手机号/身份证/凭据被切半导致漏脱敏。 */
-    private static final int TRUNCATE_LOOKAHEAD_BYTES = 64;
+    /** 预截断额外预留窗口字节数（512B），防止横跨截断边界的手机号/身份证/裸 JWT 被切半导致漏脱敏。 */
+    private static final int TRUNCATE_LOOKAHEAD_BYTES = 512;
 
     /** 显式 Authorization 头中的 Bearer / Basic 凭据（忽略大小写，无条件脱敏）。 */
     private static final Pattern AUTH_HEADER_SCHEME_PATTERN = Pattern.compile(

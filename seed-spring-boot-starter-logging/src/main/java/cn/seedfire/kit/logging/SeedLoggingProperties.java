@@ -43,6 +43,9 @@ public class SeedLoggingProperties {
     /** 是否启用认证凭据（Bearer / Basic / JWT）脱敏。 */
     private boolean maskAuthTokens = true;
 
+    /** 是否为定时任务调度器自动挂载 {@link ScheduledTraceTaskDecorator}（默认开启，自定义调度装饰器时可关闭）。 */
+    private boolean scheduledTraceEnabled = true;
+
     /** 追加的业务自定义敏感字段名（忽略大小写）。 */
     private List<String> additionalSensitiveKeys = new ArrayList<>();
 
@@ -124,6 +127,14 @@ public class SeedLoggingProperties {
 
     public void setMaskAuthTokens(boolean maskAuthTokens) {
         this.maskAuthTokens = maskAuthTokens;
+    }
+
+    public boolean isScheduledTraceEnabled() {
+        return scheduledTraceEnabled;
+    }
+
+    public void setScheduledTraceEnabled(boolean scheduledTraceEnabled) {
+        this.scheduledTraceEnabled = scheduledTraceEnabled;
     }
 
     public List<String> getAdditionalSensitiveKeys() {

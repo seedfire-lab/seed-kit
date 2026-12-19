@@ -14,7 +14,11 @@ public class SeedWebFluxTraceProperties {
     /** 是否启用 WebFlux 链路追踪自动装配（总开关）。 */
     private boolean enabled = true;
 
-    /** 是否注册默认入口 {@link TraceIdWebFilter}（边缘网关如 SeedGate 自管入口过滤器时可设为 {@code false}，保留上下文传播与出口透传）。 */
+    /**
+     * 是否注册默认入口 {@link TraceIdWebFilter}。
+     * 边缘网关（如 SeedGate 由自定义 W1 过滤器统一丢弃外部伪造 {@code X-Trace-Id} 并签发新 ULID 时）应设为 {@code false}，
+     * 仅保留 Micrometer Context Propagation 与 {@code WebClient} 出口透传。
+     */
     private boolean filterEnabled = true;
 
     /** 链路追踪 HTTP 请求/响应头名称（默认 {@code X-Trace-Id}）。 */
