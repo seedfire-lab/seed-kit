@@ -7,7 +7,7 @@
     <parent>
         <groupId>cn.seedfire</groupId>
         <artifactId>seed-kit-parent</artifactId>
-        <version>0.2.0-SNAPSHOT</version>
+        <version>0.2.0</version>
     </parent>
 
     <artifactId>seed-core</artifactId>
@@ -15,6 +15,24 @@
 
     <name>SeedKit Core</name>
     <description>Pure JDK 17 zero-dependency core utilities for SeedKit (星火工具集).</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>${junit.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.assertj</groupId>
+                <artifactId>assertj-core</artifactId>
+                <version>${assertj.version}</version>
+                <scope>test</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
