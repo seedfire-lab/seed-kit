@@ -55,6 +55,11 @@
 - **`SensitiveDataSanitizer`**（`cn.seedfire.kit.core.security.SensitiveDataSanitizer`）：支持自定义敏感键与掩码的 Query / JSON / Form 摘要脱敏器。
 - **`TextTruncators`**（`cn.seedfire.kit.core.text.TextTruncators`）：UTF-8 多字节边界与 UTF-16 代理对安全截断工具。
 - **`IncrementalSseLineParser`**（`cn.seedfire.kit.core.stream.IncrementalSseLineParser`）：有界内存、跨 Chunk UTF-8 安全的增量 SSE 行解析器与 TTFT 打点。
+- **`TraceIds`**（`cn.seedfire.kit.core.trace.TraceIds`）：统一 `X-Trace-Id` / MDC 常量，复用 `Ulid.next()` 生成 26 位时间有序 TraceId，提供防日志注入的外部 TraceId 校验与清洗。
+- **`IpAddresses`**（`cn.seedfire.kit.core.net.IpAddresses`）：不触发 DNS 解析的 IPv4/IPv6 字面量校验、解析与规范化工具。
+- **`CidrRule`**（`cn.seedfire.kit.core.net.CidrRule`）：不可变 IPv4/IPv6 通用按位 CIDR 匹配规则（自动清零主机位保证等价网段 `canonical` / `equals` 一致）。
+- **`ForwardedIpResolver`**（`cn.seedfire.kit.core.net.ForwardedIpResolver`）：零 Web 容器依赖的防伪造真实客户端 IP 提取器，支持单 IP/CIDR 可信代理白名单、`X-Real-IP` 优先与 `X-Forwarded-For` 从右向左跳过可信代理。
+- **`PathNormalizer`**（`cn.seedfire.kit.core.path.PathNormalizer`）：请求路径规范化与动态段归并（`{id}`/`{uuid}`/`{key}`）、可选静态资源折叠、安全键转换与 SHA-256 防碰撞限长截断。
 
 ## 本地构建
 
