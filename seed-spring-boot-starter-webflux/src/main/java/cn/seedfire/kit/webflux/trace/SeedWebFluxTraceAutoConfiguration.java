@@ -40,6 +40,7 @@ public class SeedWebFluxTraceAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "seed.webflux.trace", name = "filter-enabled", havingValue = "true", matchIfMissing = true)
     public TraceIdWebFilter seedTraceIdWebFilter(SeedWebFluxTraceProperties properties) {
         return new TraceIdWebFilter(
                 properties.getHeaderName(),

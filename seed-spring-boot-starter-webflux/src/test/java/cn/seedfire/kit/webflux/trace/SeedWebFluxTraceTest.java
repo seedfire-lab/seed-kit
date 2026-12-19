@@ -58,6 +58,17 @@ class SeedWebFluxTraceTest {
     }
 
     @Test
+    void disablesOnlyEntryFilterWhenFilterEnabledIsFalseForEdgeGateways() {
+        contextRunner
+                .withPropertyValues("seed.webflux.trace.filter-enabled=false")
+                .run(context -> {
+                    assertThat(context).doesNotHaveBean(TraceIdWebFilter.class);
+                    assertThat(context).hasSingleBean(TraceIdExchangeFilterFunction.class);
+                    assertThat(context).hasSingleBean(WebClientCustomizer.class);
+                });
+    }
+
+    @Test
     void traceIdWebFilterPropagatesAcrossThreadHopAndRebuildsInvalidHeader() {
         ContextRegistry.getInstance().registerThreadLocalAccessor(new MdcTraceThreadLocalAccessor(TraceIds.MDC_TRACE_ID));
         Hooks.enableAutomaticContextPropagation();
