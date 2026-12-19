@@ -12,7 +12,7 @@ import reactor.core.publisher.Mono;
 /**
  * {@code WebClient} 出口请求 {@code X-Trace-Id} 自动透传过滤器。
  *
- * <p>优先从当前 Reactor {@code Context} 读取 {@code traceId}（缺失时回退读取当前线程 MDC），
+ * <p>优先从当前 Reactor {@code Context} 读取合法 {@code traceId}（缺失或非法时回退读取当前线程 MDC），
  * 在出站请求尚未显式携带目标 Header 时自动透传至下游。
  */
 public class TraceIdExchangeFilterFunction implements ExchangeFilterFunction {
@@ -33,11 +33,10 @@ public class TraceIdExchangeFilterFunction implements ExchangeFilterFunction {
             return next.exchange(request);
         }
         return Mono.deferContextual(ctx -> {
-            String candidate = ctx.getOrDefault(TraceIds.MDC_TRACE_ID, null);
-            if (candidate == null || candidate.isBlank()) {
-                candidate = MDC.get(TraceIds.MDC_TRACE_ID);
+            String traceId = TraceIds.sanitizeOrNull(ctx.getOrDefault(TraceIds.MDC_TRACE_ID, null));
+            if (traceId == null) {
+                traceId = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
             }
-            String traceId = TraceIds.sanitizeOrNull(candidate);
             if (traceId == null) {
                 return next.exchange(request);
             }

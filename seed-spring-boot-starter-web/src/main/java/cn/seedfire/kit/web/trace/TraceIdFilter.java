@@ -19,6 +19,8 @@ import cn.seedfire.kit.core.trace.TraceIds;
  * <p>外部传入的 Header 经 {@link TraceIds#sanitizeOrGenerate(String)} 校验清洗（防日志注入），
  * 非法或缺失时自动签发 26 位 ULID；同时写入响应头与请求属性，并在 {@code finally} 块中精准恢复或移除
  * {@code traceId}（绝不无脑 {@code MDC.clear()}）。
+ *
+ * <p><b>已知边界</b>：遵循 {@link OncePerRequestFilter} 默认行为，不拦截 {@code ASYNC} 与容器 {@code ERROR} 二次分发。
  */
 public class TraceIdFilter extends OncePerRequestFilter implements Ordered {
 

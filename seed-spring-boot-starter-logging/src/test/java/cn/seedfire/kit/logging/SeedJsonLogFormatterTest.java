@@ -119,10 +119,11 @@ class SeedJsonLogFormatterTest {
     }
 
     @Test
-    void resolvesServiceEnvWithMultiProfilePriorityAndSanitizerOptionsFromEnvironment() {
+    void resolvesServiceEnvWithMultiProfilePriorityAndYamlListSanitizerOptionsFromEnvironment() {
         MockEnvironment environment = new MockEnvironment()
                 .withProperty("spring.application.name", "seedpay-backend")
-                .withProperty("seed.logging.additional-sensitive-keys", "cvv,pin")
+                .withProperty("seed.logging.additional-sensitive-keys[0]", "cvv")
+                .withProperty("seed.logging.additional-sensitive-keys[1]", "pin")
                 .withProperty("seed.logging.max-stack-trace-bytes", "96");
         // 多 Profile 并存时优先识别 docker / prod 作为 env，避免与 JSON 输出形态错位
         environment.setActiveProfiles("local", "docker");

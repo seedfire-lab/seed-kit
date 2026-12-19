@@ -1,8 +1,8 @@
 package cn.seedfire.kit.logging;
 
-import java.util.ArrayList;
 import java.util.List;
 
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
 
 import cn.seedfire.kit.core.security.LogMessageSanitizer;
@@ -40,37 +40,9 @@ final class SeedLogSanitizerFactory {
         if (environment == null) {
             return LogMessageSanitizer.defaults();
         }
-        SeedLoggingProperties properties = new SeedLoggingProperties();
-        String extraKeys = environment.getProperty("seed.logging.additional-sensitive-keys");
-        if (extraKeys != null && !extraKeys.isBlank()) {
-            List<String> keys = new ArrayList<>();
-            for (String key : extraKeys.split(",")) {
-                if (!key.isBlank()) {
-                    keys.add(key.strip());
-                }
-            }
-            properties.setAdditionalSensitiveKeys(keys);
-        }
-        Integer maxMsg = environment.getProperty("seed.logging.max-message-bytes", Integer.class);
-        if (maxMsg != null && maxMsg > 0) {
-            properties.setMaxMessageBytes(maxMsg);
-        }
-        Integer maxStack = environment.getProperty("seed.logging.max-stack-trace-bytes", Integer.class);
-        if (maxStack != null && maxStack > 0) {
-            properties.setMaxStackTraceBytes(maxStack);
-        }
-        Boolean maskPhone = environment.getProperty("seed.logging.mask-phone-numbers", Boolean.class);
-        if (maskPhone != null) {
-            properties.setMaskPhoneNumbers(maskPhone);
-        }
-        Boolean maskId = environment.getProperty("seed.logging.mask-id-cards", Boolean.class);
-        if (maskId != null) {
-            properties.setMaskIdCards(maskId);
-        }
-        Boolean maskAuth = environment.getProperty("seed.logging.mask-auth-tokens", Boolean.class);
-        if (maskAuth != null) {
-            properties.setMaskAuthTokens(maskAuth);
-        }
+        SeedLoggingProperties properties = Binder.get(environment)
+                .bind("seed.logging", SeedLoggingProperties.class)
+                .orElseGet(SeedLoggingProperties::new);
         return fromProperties(properties);
     }
 }

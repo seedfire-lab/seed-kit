@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
+import org.springframework.boot.webclient.WebClientCustomizer;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -34,10 +35,11 @@ class SeedWebFluxTraceTest {
     }
 
     @Test
-    void registersFilterExchangeFilterAndMicrometerAccessorsByDefault() {
+    void registersFilterExchangeFilterWebClientCustomizerAndMicrometerAccessorsByDefault() {
         contextRunner.run(context -> {
             assertThat(context).hasSingleBean(TraceIdWebFilter.class);
             assertThat(context).hasSingleBean(TraceIdExchangeFilterFunction.class);
+            assertThat(context).hasSingleBean(WebClientCustomizer.class);
             assertThat(ContextRegistry.getInstance().getThreadLocalAccessors())
                     .extracting(accessor -> accessor.key())
                     .contains(TraceIds.MDC_TRACE_ID, TraceIds.MDC_SPAN_ID);
@@ -51,12 +53,12 @@ class SeedWebFluxTraceTest {
                 .run(context -> {
                     assertThat(context).doesNotHaveBean(TraceIdWebFilter.class);
                     assertThat(context).doesNotHaveBean(TraceIdExchangeFilterFunction.class);
+                    assertThat(context).doesNotHaveBean(WebClientCustomizer.class);
                 });
     }
 
     @Test
     void traceIdWebFilterPropagatesAcrossThreadHopAndRebuildsInvalidHeader() {
-        // 触发自动上下文传播与 ThreadLocalAccessor 注册
         ContextRegistry.getInstance().registerThreadLocalAccessor(new MdcTraceThreadLocalAccessor(TraceIds.MDC_TRACE_ID));
         Hooks.enableAutomaticContextPropagation();
 
@@ -100,17 +102,20 @@ class SeedWebFluxTraceTest {
     }
 
     @Test
-    void webClientFilterPropagatesReactorContextTraceIdWithoutOverwritingExplicitHeader() {
+    void webClientCustomizerPropagatesReactorContextAndFallsBackToMdcWithoutOverwritingExplicitHeader() {
         AtomicReference<String> capturedHeader = new AtomicReference<>();
-        WebClient webClient = WebClient.builder()
-                .filter(new TraceIdExchangeFilterFunction())
+        WebClient.Builder builder = WebClient.builder()
                 .exchangeFunction(request -> {
                     capturedHeader.set(request.headers().getFirst(TraceIds.HEADER_TRACE_ID));
                     return Mono.just(ClientResponse.create(HttpStatus.OK).body("ok").build());
-                })
-                .build();
+                });
 
-        // 从 Reactor Context 自动透传 X-Trace-Id
+        new SeedWebFluxTraceAutoConfiguration.WebClientTraceConfiguration()
+                .seedTraceIdWebClientCustomizer(new TraceIdExchangeFilterFunction())
+                .customize(builder);
+        WebClient webClient = builder.build();
+
+        // 1. 从 Reactor Context 自动透传 X-Trace-Id
         webClient.get().uri("http://seed-downstream/api")
                 .retrieve()
                 .bodyToMono(String.class)
@@ -118,7 +123,16 @@ class SeedWebFluxTraceTest {
                 .block();
         assertThat(capturedHeader.get()).isEqualTo("trace-webclient-777");
 
-        // 调用方显式指定 Header 时不被覆盖
+        // 2. Context 值非法时回退读取 MDC
+        MDC.put(TraceIds.MDC_TRACE_ID, "trace-mdc-fallback");
+        webClient.get().uri("http://seed-downstream/api")
+                .retrieve()
+                .bodyToMono(String.class)
+                .contextWrite(Context.of(TraceIds.MDC_TRACE_ID, "bad\ninvalid"))
+                .block();
+        assertThat(capturedHeader.get()).isEqualTo("trace-mdc-fallback");
+
+        // 3. 调用方显式指定 Header 时不被覆盖
         webClient.get().uri("http://seed-downstream/api")
                 .header(TraceIds.HEADER_TRACE_ID, "explicit-reactive-888")
                 .retrieve()
