@@ -146,7 +146,7 @@ public final class SensitiveDataSanitizer {
         return sanitizeJsonText(text);
     }
 
-    private String sanitizeJsonText(String text) {
+    String sanitizeJsonText(String text) {
         if (jsonStringPattern == null) {
             return text;
         }
@@ -221,6 +221,11 @@ public final class SensitiveDataSanitizer {
 
     public Set<String> sensitiveKeys() {
         return sensitiveKeys;
+    }
+
+    /** 返回当前脱敏替换掩码。 */
+    public String mask() {
+        return mask;
     }
 
     public int maxQueryLength() {

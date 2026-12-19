@@ -7,20 +7,35 @@
     <parent>
         <groupId>cn.seedfire</groupId>
         <artifactId>seed-kit-parent</artifactId>
-        <version>0.2.0-SNAPSHOT</version>
+        <version>0.2.0</version>
     </parent>
 
     <artifactId>seed-bom</artifactId>
     <packaging>pom</packaging>
 
     <name>SeedKit BOM</name>
-    <description>Bill of Materials for SeedKit (星火工具集) modules.</description>
+    <description>Bill of Materials for SeedKit (星火工具集) modules only, with zero third-party BOM pollution.</description>
 
     <dependencyManagement>
         <dependencies>
             <dependency>
                 <groupId>cn.seedfire</groupId>
                 <artifactId>seed-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.seedfire</groupId>
+                <artifactId>seed-spring-boot-starter-logging</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.seedfire</groupId>
+                <artifactId>seed-spring-boot-starter-web</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>cn.seedfire</groupId>
+                <artifactId>seed-spring-boot-starter-webflux</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
