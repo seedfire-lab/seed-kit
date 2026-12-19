@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SeedKit 存量项目（Spring Boot 2.x / 3.x 早期版本，如若依系 SeedMind / SeedAGV）基础单行 JSON 兼容模板。
+  说明与边界：
+    1. 零额外日志编码器依赖，对引号、反斜杠、\r、\n、\t 执行 JSON 转义，保证输出符合 RFC 8259 单行 JSON 规范；
+    2. 属于轻量降级兼容方案：exception 仅输出 stack 字段，且不包含 LogMessageSanitizer 自动脱敏
+       （完整字段契约与自动脱敏请使用 Spring Boot 3.4+/4.2+ 原生 SeedJsonLogFormatter）。
+  使用方式：在业务项目 logback-spring.xml 中 <include resource="logback-seed-compat.xml"/>。
+-->
+<included>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <springProperty scope="context" name="SEED_SERVICE" source="spring.application.name" defaultValue="unknown-service"/>
+    <springProperty scope="context" name="SEED_ENV" source="spring.profiles.active" defaultValue="default"/>
+
+    <!-- 本地开发态：彩色单行可读文本 -->
+    <springProfile name="!docker &amp; !prod">
+        <appender name="SEED_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <charset>UTF-8</charset>
+                <pattern>%clr(%d{HH:mm:ss.SSS}){faint} [%clr(%5p)] [%clr(%X{traceId:-}){cyan}] [%clr(%t){faint}] %clr(%logger{40}){blue} - %m%n%wEx</pattern>
+            </encoder>
+        </appender>
+        <root level="${SEED_LOG_LEVEL:-INFO}">
+            <appender-ref ref="SEED_CONSOLE"/>
+        </root>
+    </springProfile>
+
+    <!-- 容器生产态：严格单行 JSON 输出至 stdout（含引号、反斜杠、换行与 Tab 转义） -->
+    <springProfile name="docker | prod">
+        <appender name="SEED_JSON_STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <charset>UTF-8</charset>
+                <pattern>{"timestamp":"%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX}","level":"%level","service":"${SEED_SERVICE}","env":"${SEED_ENV}","traceId":"%X{traceId:-}","thread":"%replace(%replace(%thread){'([\"\\])','\\$1'}){'\t','\\t'}","logger":"%logger{40}","message":"%replace(%replace(%replace(%replace(%m){'([\"\\])','\\$1'}){'\r',''}){'\n','\\n'}){'\t','\\t'}"%replace(%replace(%replace(%replace(%replace(%xEx{full}){'([\"\\])','\\$1'}){'\r',''}){'\n','\\n'}){'\t','\\t'}){'(?s)(.+)',',"exception":{"stack":"$1"}'}%nopex}%n</pattern>
+            </encoder>
+        </appender>
+        <root level="${SEED_LOG_LEVEL:-INFO}">
+            <appender-ref ref="SEED_JSON_STDOUT"/>
+        </root>
+    </springProfile>
+</included>

@@ -1,0 +1,255 @@
+package cn.seedfire.kit.logging;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import org.slf4j.event.KeyValuePair;
+import org.springframework.boot.json.JsonWriter;
+import org.springframework.boot.logging.structured.StructuredLogFormatter;
+import org.springframework.core.env.Environment;
+
+import ch.qos.logback.classic.pattern.TargetLengthBasedClassNameAbbreviator;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
+import cn.seedfire.kit.core.security.LogMessageSanitizer;
+import cn.seedfire.kit.core.trace.TraceIds;
+
+/**
+ * 星火生态统一单行 JSON 结构化日志格式化器（实现 Spring Boot {@link StructuredLogFormatter}）。
+ *
+ * <p>基于 Spring Boot 内置 {@link JsonWriter} 序列化，零额外 JSON 依赖，严格遵循统一字段契约：
+ * {@code timestamp}、{@code level}、{@code service}、{@code env}、{@code traceId}、{@code spanId}、
+ * {@code thread}、{@code logger}（{@code TargetLengthBasedClassNameAbbreviator(40)}）、
+ * {@code message}、{@code exception{type,message,stack}}、{@code extra}。
+ *
+ * <p><b>配置说明</b>：本类由 Spring Boot 日志系统在应用容器初始化前通过 {@link Environment} 实例化，
+ * 脱敏与截断行为直接读取 {@code seed.logging.*} 配置项（不经由 Spring 容器中的自定义 {@link LogMessageSanitizer} Bean 覆盖）。
+ */
+public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggingEvent> {
+
+    private static final DateTimeFormatter ISO_OFFSET_MILLIS =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
+
+    private static final int DEFAULT_LOGGER_ABBREVIATE_LENGTH = 40;
+    private static final String DEFAULT_SERVICE = "unknown-service";
+    private static final String DEFAULT_ENV = "default";
+
+    private final String service;
+    private final String env;
+    private final ZoneId zoneId;
+    private final TargetLengthBasedClassNameAbbreviator loggerAbbreviator;
+    private final LogMessageSanitizer sanitizer;
+    private final Set<String> sensitiveKeys;
+    private final String mask;
+    private final JsonWriter<ILoggingEvent> writer;
+
+    /**
+     * 供 Spring Boot {@code logging.structured.format.console=cn.seedfire.kit.logging.SeedJsonLogFormatter}
+     * 自动实例化使用的构造函数。
+     *
+     * @param environment Spring 环境对象（可为 {@code null}）
+     */
+    public SeedJsonLogFormatter(Environment environment) {
+        this(
+                resolveService(environment),
+                resolveEnv(environment),
+                ZoneId.systemDefault(),
+                resolveAbbreviateLength(environment),
+                SeedLogSanitizerFactory.fromEnvironment(environment));
+    }
+
+    private SeedJsonLogFormatter(String service,
+                                 String env,
+                                 ZoneId zoneId,
+                                 int loggerAbbreviateLength,
+                                 LogMessageSanitizer sanitizer) {
+        this.service = (service == null || service.isBlank()) ? DEFAULT_SERVICE : service.strip();
+        this.env = (env == null || env.isBlank()) ? DEFAULT_ENV : env.strip();
+        this.zoneId = Objects.requireNonNull(zoneId, "zoneId must not be null");
+        this.loggerAbbreviator = new TargetLengthBasedClassNameAbbreviator(
+                Math.max(1, loggerAbbreviateLength));
+        this.sanitizer = Objects.requireNonNull(sanitizer, "sanitizer must not be null");
+        this.sensitiveKeys = sanitizer.structuredSanitizer().sensitiveKeys();
+        this.mask = sanitizer.structuredSanitizer().mask();
+        this.writer = JsonWriter.of(this::writeEvent).withNewLineAtEnd();
+    }
+
+    /** 创建显式参数的格式化器实例（便于测试或独立编程式装配）。 */
+    public static SeedJsonLogFormatter create(String service,
+                                              String env,
+                                              ZoneId zoneId,
+                                              int loggerAbbreviateLength,
+                                              LogMessageSanitizer sanitizer) {
+        return new SeedJsonLogFormatter(service, env, zoneId, loggerAbbreviateLength, sanitizer);
+    }
+
+    @Override
+    public String format(ILoggingEvent event) {
+        return this.writer.writeToString(event);
+    }
+
+    private void writeEvent(JsonWriter.Members<ILoggingEvent> members) {
+        members.add("timestamp", this::formatTimestamp);
+        members.add("level", event -> event.getLevel() != null ? event.getLevel().toString() : "INFO");
+        members.add("service", this.service);
+        members.add("env", this.env);
+        members.add("traceId", event -> readMdcValue(event, TraceIds.MDC_TRACE_ID))
+                .whenNotNull();
+        members.add("spanId", event -> readMdcValue(event, TraceIds.MDC_SPAN_ID))
+                .whenNotNull();
+        members.add("thread", event -> nonNull(event.getThreadName()));
+        members.add("logger", this::abbreviateLogger);
+        members.add("message", event -> {
+            String formatted = event.getFormattedMessage();
+            return formatted == null ? "" : this.sanitizer.sanitizeMessage(formatted);
+        });
+        members.add("exception", ILoggingEvent::getThrowableProxy)
+                .whenNotNull()
+                .as(this::extractExceptionFields);
+        members.add("extra", this::extractExtraFields)
+                .whenNotNull();
+    }
+
+    private String formatTimestamp(ILoggingEvent event) {
+        return ISO_OFFSET_MILLIS.format(Instant.ofEpochMilli(event.getTimeStamp()).atZone(this.zoneId));
+    }
+
+    private String abbreviateLogger(ILoggingEvent event) {
+        String loggerName = event.getLoggerName();
+        if (loggerName == null || loggerName.isEmpty()) {
+            return "";
+        }
+        return this.loggerAbbreviator.abbreviate(loggerName);
+    }
+
+    private Map<String, Object> extractExceptionFields(IThrowableProxy proxy) {
+        Map<String, Object> map = new LinkedHashMap<>(4);
+        map.put("type", nonNull(proxy.getClassName()));
+        if (proxy.getMessage() != null) {
+            map.put("message", this.sanitizer.sanitizeMessage(proxy.getMessage()));
+        }
+        String rendered = ThrowableProxyUtil.asString(proxy);
+        String rawStack = rendered != null ? rendered.stripTrailing() : "";
+        if (!rawStack.isEmpty()) {
+            map.put("stack", this.sanitizer.sanitizeStackTrace(rawStack));
+        }
+        return map;
+    }
+
+    private Map<String, Object> extractExtraFields(ILoggingEvent event) {
+        Map<String, String> mdc = event.getMDCPropertyMap();
+        List<KeyValuePair> kvPairs = event.getKeyValuePairs();
+        boolean hasMdc = mdc != null && !mdc.isEmpty();
+        boolean hasKv = kvPairs != null && !kvPairs.isEmpty();
+        if (!hasMdc && !hasKv) {
+            return null;
+        }
+        Map<String, Object> extra = new LinkedHashMap<>();
+        if (hasMdc) {
+            for (Map.Entry<String, String> entry : mdc.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || key.isBlank()
+                        || TraceIds.MDC_TRACE_ID.equals(key)
+                        || TraceIds.MDC_SPAN_ID.equals(key)) {
+                    continue;
+                }
+                String value = entry.getValue();
+                if (value == null) {
+                    continue;
+                }
+                extra.put(key, sanitizeExtraValue(key, value));
+            }
+        }
+        if (hasKv) {
+            for (KeyValuePair pair : kvPairs) {
+                if (pair == null || pair.key == null || pair.key.isBlank() || pair.value == null) {
+                    continue;
+                }
+                extra.put(pair.key, sanitizeExtraValue(pair.key, pair.value));
+            }
+        }
+        return extra.isEmpty() ? null : extra;
+    }
+
+    private Object sanitizeExtraValue(String key, Object value) {
+        if (this.sensitiveKeys.contains(key.strip().toLowerCase(Locale.ROOT))) {
+            return this.mask;
+        }
+        if (value instanceof Number || value instanceof Boolean) {
+            return value;
+        }
+        return this.sanitizer.sanitizeMessage(String.valueOf(value));
+    }
+
+    private static String readMdcValue(ILoggingEvent event, String key) {
+        Map<String, String> mdc = event.getMDCPropertyMap();
+        if (mdc == null || mdc.isEmpty()) {
+            return null;
+        }
+        String value = mdc.get(key);
+        return (value == null || value.isBlank()) ? null : value;
+    }
+
+    private static String nonNull(String value) {
+        return value != null ? value : "";
+    }
+
+    private static String resolveService(Environment environment) {
+        if (environment == null) {
+            return DEFAULT_SERVICE;
+        }
+        String explicit = environment.getProperty("seed.logging.service");
+        if (explicit != null && !explicit.isBlank()) {
+            return explicit.strip();
+        }
+        String appName = environment.getProperty("spring.application.name");
+        if (appName != null && !appName.isBlank()) {
+            return appName.strip();
+        }
+        return DEFAULT_SERVICE;
+    }
+
+    private static String resolveEnv(Environment environment) {
+        if (environment == null) {
+            return DEFAULT_ENV;
+        }
+        String explicit = environment.getProperty("seed.logging.env");
+        if (explicit != null && !explicit.isBlank()) {
+            return explicit.strip();
+        }
+        String[] activeProfiles = environment.getActiveProfiles();
+        if (activeProfiles.length == 0) {
+            return DEFAULT_ENV;
+        }
+        // 多 Profile 并存（如 local,docker / local,prod）时优先匹配代表部署环境的 Profile
+        for (String preferred : new String[] { "prod", "docker", "demo" }) {
+            for (String profile : activeProfiles) {
+                if (profile != null && preferred.equalsIgnoreCase(profile.strip())) {
+                    return preferred;
+                }
+            }
+        }
+        for (String profile : activeProfiles) {
+            if (profile != null && !profile.isBlank()) {
+                return profile.strip();
+            }
+        }
+        return DEFAULT_ENV;
+    }
+
+    private static int resolveAbbreviateLength(Environment environment) {
+        if (environment == null) {
+            return DEFAULT_LOGGER_ABBREVIATE_LENGTH;
+        }
+        Integer configured = environment.getProperty("seed.logging.logger-abbreviate-length", Integer.class);
+        return (configured != null && configured > 0) ? configured : DEFAULT_LOGGER_ABBREVIATE_LENGTH;
+    }
+}
