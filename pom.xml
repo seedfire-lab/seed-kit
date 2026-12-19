@@ -11,7 +11,6 @@
 
     <name>SeedKit</name>
     <description>SeedKit (星火工具集) - Lightweight, zero-dependency Java 17+ utility toolkit and Spring Boot starters.</description>
-    <!-- 创建 seedfire-lab 组织仓库后替换为正式仓库主页与 SCM 地址 -->
     <url>${seedkit.repo.url}</url>
 
     <licenses>
@@ -40,6 +39,9 @@
     <modules>
         <module>seed-bom</module>
         <module>seed-core</module>
+        <module>seed-spring-boot-starter-logging</module>
+        <module>seed-spring-boot-starter-web</module>
+        <module>seed-spring-boot-starter-webflux</module>
     </modules>
 
     <properties>
@@ -47,12 +49,12 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-        <!-- GitHub 仓库创建后请将下列占位符替换为实际地址（seedfire-lab/seed-kit） -->
         <seedkit.repo.url>https://github.com/seedfire-lab/seed-kit</seedkit.repo.url>
         <seedkit.scm.connection>scm:git:https://github.com/seedfire-lab/seed-kit.git</seedkit.scm.connection>
         <seedkit.scm.developerConnection>scm:git:ssh://git@github.com/seedfire-lab/seed-kit.git</seedkit.scm.developerConnection>
 
-        <!-- Test Dependencies -->
+        <!-- Framework & Test Versions (不在父 POM dependencyManagement 中声明，防止污染 seed-bom) -->
+        <spring-boot.version>4.2.0</spring-boot.version>
         <junit.version>5.11.4</junit.version>
         <assertj.version>3.27.3</assertj.version>
 
@@ -65,24 +67,6 @@
         <maven-gpg-plugin.version>3.2.7</maven-gpg-plugin.version>
         <central-publishing-maven-plugin.version>0.7.0</central-publishing-maven-plugin.version>
     </properties>
-
-    <dependencyManagement>
-        <dependencies>
-            <dependency>
-                <groupId>org.junit</groupId>
-                <artifactId>junit-bom</artifactId>
-                <version>${junit.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-            <dependency>
-                <groupId>org.assertj</groupId>
-                <artifactId>assertj-core</artifactId>
-                <version>${assertj.version}</version>
-                <scope>test</scope>
-            </dependency>
-        </dependencies>
-    </dependencyManagement>
 
     <build>
         <pluginManagement>
