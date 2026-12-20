@@ -12,6 +12,9 @@ import org.springframework.web.servlet.DispatcherServlet;
 
 /**
  * Servlet 统一响应增强自动装配。
+ *
+ * <p>{@link SeedWebResponseProperties} 通过 {@link EnableConfigurationProperties} 注册以提供配置元数据与
+ * IDE 自动补全，实际开关生效由 {@link ConditionalOnProperty} 在装配期控制。
  */
 @AutoConfiguration(after = WebMvcAutoConfiguration.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)

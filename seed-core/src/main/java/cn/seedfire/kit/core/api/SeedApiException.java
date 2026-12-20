@@ -9,7 +9,8 @@ package cn.seedfire.kit.core.api;
  * <p><b>安全约定</b>：
  * <ul>
  *   <li>{@link #getMessage()} 约定为对调用方安全可见的错误提示文案（包含 5xx 业务异常如 502/503）；</li>
- *   <li>{@link #detail()} 必须为可 JSON 序列化的轻量对象（如字段校验错误 Map、冲突键名），严禁塞入原始实体或敏感凭证。</li>
+ *   <li>{@link #detail()} 必须为可 JSON 序列化的轻量对象（如字段校验错误 Map、冲突键名），严禁塞入原始实体或敏感凭证；
+ *       在 5xx 场景下全局异常处理器默认屏蔽 {@code detail}（响应 {@code data} 为 {@code null}），防止内部诊断信息外泄。</li>
  * </ul>
  */
 public class SeedApiException extends RuntimeException {

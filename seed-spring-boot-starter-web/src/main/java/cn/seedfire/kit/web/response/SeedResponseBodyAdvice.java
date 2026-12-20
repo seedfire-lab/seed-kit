@@ -51,10 +51,13 @@ public class SeedResponseBodyAdvice implements ResponseBodyAdvice<Object> {
         Instant timestamp = apiResponse.timestamp();
         boolean changed = false;
 
-        if (traceId == null) {
+        if (traceId == null || traceId.isBlank()) {
             String resolved = resolveTraceId(request);
             if (resolved != null) {
                 traceId = resolved;
+                changed = true;
+            } else if (traceId != null) {
+                traceId = null;
                 changed = true;
             }
         }

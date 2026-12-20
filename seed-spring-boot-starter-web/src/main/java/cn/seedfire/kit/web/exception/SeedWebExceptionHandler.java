@@ -82,7 +82,8 @@ public class SeedWebExceptionHandler {
         String message = (ex.getMessage() == null || ex.getMessage().isBlank())
                 ? (ex.isServerError() ? this.properties.getDefaultInternalErrorMessage() : ex.errorCode())
                 : ex.getMessage();
-        return jsonResponse(HttpStatusCode.valueOf(ex.httpStatus()), ex.errorCode(), message, ex.detail(), traceId);
+        Object data = ex.isServerError() ? null : ex.detail();
+        return jsonResponse(HttpStatusCode.valueOf(ex.httpStatus()), ex.errorCode(), message, data, traceId);
     }
 
     @ExceptionHandler({ MethodArgumentNotValidException.class, BindException.class })

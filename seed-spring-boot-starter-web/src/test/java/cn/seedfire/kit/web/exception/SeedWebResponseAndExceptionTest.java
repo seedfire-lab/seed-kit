@@ -100,7 +100,7 @@ class SeedWebResponseAndExceptionTest {
     @Test
     void startsCleanlyWithoutBeanValidationApiAndRespectsDisableToggles() {
         fullContextRunner
-                .withClassLoader(new FilteredClassLoader(ConstraintViolationException.class))
+                .withClassLoader(new FilteredClassLoader("jakarta.validation"))
                 .run(context -> {
                     assertThat(context).hasSingleBean(SeedResponseBodyAdvice.class);
                     assertThat(context).hasSingleBean(SeedWebExceptionHandler.class);
@@ -140,28 +140,44 @@ class SeedWebResponseAndExceptionTest {
                     assertThat(okNode.propertyNames())
                             .containsExactlyInAnyOrder("code", "message", "data", "traceId", "timestamp");
 
-                    // 2. 声明返回类型为 Object 但实际返回 ApiResponse 同样触发补齐（含 null timestamp）
+                    // 2. 声明返回类型为 Object 或 ResponseEntity<ApiResponse<?>> 同样触发补齐
                     mockMvc.perform(get("/demo/as-object")
                                     .header(TraceIds.HEADER_TRACE_ID, "trace-obj-002"))
                             .andExpect(status().isOk())
                             .andExpect(jsonPath("$.traceId").value("trace-obj-002"))
                             .andExpect(jsonPath("$.timestamp").isNotEmpty());
 
-                    // 3. 非 ApiResponse 普通文本原样透传
+                    mockMvc.perform(get("/demo/response-entity")
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-entity-003"))
+                            .andExpect(status().isCreated())
+                            .andExpect(jsonPath("$.data").value("created"))
+                            .andExpect(jsonPath("$.traceId").value("trace-entity-003"))
+                            .andExpect(jsonPath("$.timestamp").isNotEmpty());
+
+                    // 3. 手工传入空白 traceId 时从 MDC 回填；无上下文时归一为 null
+                    mockMvc.perform(get("/demo/blank-trace")
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-blank-004"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.traceId").value("trace-blank-004"));
+
+                    // 4. 非 ApiResponse 普通文本原样透传
                     mockMvc.perform(get("/demo/plain"))
                             .andExpect(status().isOk())
                             .andExpect(content().string("plain-text"));
 
-                    // 4. PageQuery 直接通过 Spring MVC 参数绑定时 compact constructor 生效
+                    // 5. PageQuery 直接通过 Spring MVC 参数绑定时 compact constructor 生效
                     mockMvc.perform(get("/demo/page?page=0&size=99999")
-                                    .header(TraceIds.HEADER_TRACE_ID, "trace-page-003"))
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-page-005"))
                             .andExpect(status().isOk())
                             .andExpect(jsonPath("$.data.page").value(1))
                             .andExpect(jsonPath("$.data.size").value(PageQuery.MAX_SIZE));
 
-                    // 5. 无 TraceIdFilter 且 MDC 为空时，traceId 保持 null，不伪造孤立 ULID
+                    // 6. 无 TraceIdFilter 且 MDC 为空时，traceId 保持 null（含空白串归一），不伪造孤立 ULID
                     MockMvc withoutFilter = MockMvcBuilders.webAppContextSetup(context).build();
                     withoutFilter.perform(get("/demo/ok"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.traceId").doesNotExist());
+                    withoutFilter.perform(get("/demo/blank-trace"))
                             .andExpect(status().isOk())
                             .andExpect(jsonPath("$.traceId").doesNotExist());
                 });
@@ -187,7 +203,8 @@ class SeedWebResponseAndExceptionTest {
                     mockMvc.perform(get("/demo/api-503").header(TraceIds.HEADER_TRACE_ID, "trace-503"))
                             .andExpect(status().isServiceUnavailable())
                             .andExpect(jsonPath("$.code").value("UPSTREAM_TIMEOUT"))
-                            .andExpect(jsonPath("$.message").value("Upstream reload timeout"));
+                            .andExpect(jsonPath("$.message").value("Upstream reload timeout"))
+                            .andExpect(jsonPath("$.data").doesNotExist());
 
                     // 2. MethodArgumentNotValidException（@RequestBody @Valid）
                     mockMvc.perform(post("/demo/validate-body")
@@ -240,11 +257,31 @@ class SeedWebResponseAndExceptionTest {
                             .andExpect(status().isContentTooLarge())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.PAYLOAD_TOO_LARGE));
 
-                    // 7. ResponseStatusException（4xx 透传原因、5xx 用默认兜底文案）
+                    // 7. ResponseStatusException（401/403/404/409/429、无 reason 回退 reasonPhrase、5xx 脱敏）
+                    mockMvc.perform(get("/demo/status-401"))
+                            .andExpect(status().isUnauthorized())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.UNAUTHORIZED))
+                            .andExpect(jsonPath("$.message").value(HttpStatus.UNAUTHORIZED.getReasonPhrase()));
+
                     mockMvc.perform(get("/demo/status-403"))
                             .andExpect(status().isForbidden())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.FORBIDDEN))
                             .andExpect(jsonPath("$.message").value("Custom forbidden"));
+
+                    mockMvc.perform(get("/demo/status-404"))
+                            .andExpect(status().isNotFound())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.NOT_FOUND))
+                            .andExpect(jsonPath("$.message").value(HttpStatus.NOT_FOUND.getReasonPhrase()));
+
+                    mockMvc.perform(get("/demo/status-409"))
+                            .andExpect(status().isConflict())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.CONFLICT))
+                            .andExpect(jsonPath("$.message").value("Version conflict"));
+
+                    mockMvc.perform(get("/demo/status-429"))
+                            .andExpect(status().isTooManyRequests())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.TOO_MANY_REQUESTS))
+                            .andExpect(jsonPath("$.message").value("Rate limited"));
 
                     mockMvc.perform(get("/demo/status-502"))
                             .andExpect(status().isBadGateway())
@@ -282,6 +319,16 @@ class SeedWebResponseAndExceptionTest {
                     mockMvc.perform(post("/demo/validate-body")
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content("{\"name\":\"\"}"))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR))
+                            .andExpect(jsonPath("$.data").doesNotExist());
+
+                    mockMvc.perform(get("/demo/validate-param?count=0"))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR))
+                            .andExpect(jsonPath("$.data").doesNotExist());
+
+                    mockMvc.perform(get("/demo/constraint-violation"))
                             .andExpect(status().isBadRequest())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR))
                             .andExpect(jsonPath("$.data").doesNotExist());
@@ -328,6 +375,16 @@ class SeedWebResponseAndExceptionTest {
             return new ApiResponse<>(CommonErrorCodes.OK, "OK", "boxed", null, null);
         }
 
+        @GetMapping("/demo/response-entity")
+        ResponseEntity<ApiResponse<String>> responseEntity() {
+            return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok("created"));
+        }
+
+        @GetMapping("/demo/blank-trace")
+        ApiResponse<String> blankTrace() {
+            return new ApiResponse<>(CommonErrorCodes.OK, "OK", "blank", "   ", Instant.now());
+        }
+
         @GetMapping("/demo/plain")
         String plain() {
             return "plain-text";
@@ -345,7 +402,8 @@ class SeedWebResponseAndExceptionTest {
 
         @GetMapping("/demo/api-503")
         ApiResponse<Void> api503() {
-            throw SeedApiException.of(503, "UPSTREAM_TIMEOUT", "Upstream reload timeout");
+            throw new SeedApiException(503, "UPSTREAM_TIMEOUT", "Upstream reload timeout",
+                    Map.of("internalHost", "10.0.0.12"));
         }
 
         @PostMapping("/demo/validate-body")
@@ -374,9 +432,29 @@ class SeedWebResponseAndExceptionTest {
             throw new MaxUploadSizeExceededException(1024L);
         }
 
+        @GetMapping("/demo/status-401")
+        ApiResponse<Void> status401() {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+
         @GetMapping("/demo/status-403")
         ApiResponse<Void> status403() {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Custom forbidden");
+        }
+
+        @GetMapping("/demo/status-404")
+        ApiResponse<Void> status404() {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+
+        @GetMapping("/demo/status-409")
+        ApiResponse<Void> status409() {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Version conflict");
+        }
+
+        @GetMapping("/demo/status-429")
+        ApiResponse<Void> status429() {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Rate limited");
         }
 
         @GetMapping("/demo/status-502")
