@@ -17,7 +17,7 @@
 | `seed-bom` | `cn.seedfire:seed-bom` | 依赖版本清单（BOM，零第三方污染） | 已就绪 |
 | `seed-core` | `cn.seedfire:seed-core` | 纯 JDK 17 零依赖核心工具 | 已就绪 |
 | `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断与异步/定时任务 MDC 透传 | 已就绪 |
-| `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 过滤器与 `RestClient` 出口透传 | 已就绪 |
+| `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 自动补齐与兜底全局异常处理 | 已就绪 |
 | `seed-spring-boot-starter-webflux` | `cn.seedfire:seed-spring-boot-starter-webflux` | WebFlux `X-Trace-Id`、Micrometer 跨线程 MDC 传播与 `WebClient` 出口透传 | 已就绪 |
 | `seed-resilience` | `cn.seedfire:seed-resilience` | 基于 Caffeine 的本地防爆破与限流组件 | 规划中 |
 | `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | Redis 分布式锁 / 防重放封装 | 规划中 |
@@ -32,7 +32,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.0-SNAPSHOT</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -85,7 +85,69 @@ seed:
 - **Servlet（`seed-spring-boot-starter-web`）**：自动注册 `TraceIdFilter` 与 `RestClientCustomizer`（`spring-boot-restclient` 在类路径时生效）。
 - **WebFlux（`seed-spring-boot-starter-webflux`）**：自动注册 `MdcTraceThreadLocalAccessor`（`traceId`/`spanId`）并开启 `Hooks.enableAutomaticContextPropagation()`，同时装配 `TraceIdWebFilter` 与 `WebClientCustomizer`（`spring-boot-webclient` 在类路径时生效）。边缘网关若自管入口过滤器，可配置 `seed.webflux.trace.filter-enabled=false` 仅保留跨线程 MDC 传播与出口透传。
 
+### 统一 API 响应与全局异常处理（`seed-core` + `seed-spring-boot-starter-web`）
+
+#### 1. 响应与分页 JSON 契约
+
+- **`ApiResponse<T>` 固定 5 字段**（`null` 值也保留；业务服务请勿全局配置 `spring.jackson.default-property-inclusion=non_null` 破坏该契约）：
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `code` | `String` | 语义化状态码，成功固定为 `"OK"`，失败为 `CommonErrorCodes` 或业务码 |
+| `message` | `String` | 面向调用方的提示文案，`ApiResponse.ok(...)` 默认为 `"OK"` |
+| `data` | `T` / `null` | 成功载荷或 4xx 轻量错误明细（无数据时为 `null`） |
+| `traceId` | `String` / `null` | 链路追踪 ID；由 `SeedResponseBodyAdvice` 从 MDC 自动回填，无上下文时为 `null`（不伪造孤立 ULID） |
+| `timestamp` | `Instant` | ISO-8601 UTC 时间戳，缺失时自动补齐 |
+
+- **`PageQuery` / `PageResult<T>`**：`PageQuery` 在 compact constructor 中强制归一化（`page >= 1`、`1 <= size <= 200`），Spring MVC 参数绑定同样生效；`PageResult<T>` 固定输出 `records`、`total`、`page`、`size` 4 字段（`totalPages()`、`hasNext()` 与 `ApiResponse.success()` 均不以 `get`/`is` 开头，不污染 JSON）。
+
+#### 2. Servlet 全局异常映射（`SeedWebExceptionHandler`）
+
+所有错误响应均显式声明 `Content-Type: application/json`，按噪声级别分流日志：
+
+| 异常类型 | HTTP 状态码 | `code` | `data` | 日志级别 |
+| :--- | :--- | :--- | :--- | :--- |
+| `SeedApiException` | `ex.httpStatus()` | `ex.errorCode()` | `4xx: ex.detail()`；`5xx: null`（屏蔽内部明细） | 5xx `ERROR` / 4xx `WARN` |
+| `MethodArgumentNotValidException` / `BindException` / `HandlerMethodValidationException` / 可选 `ConstraintViolationException` | `400` | `VALIDATION_ERROR` | 字段错误 `Map`（受 `include-validation-details` 控制） | `WARN` |
+| `HttpMessageNotReadableException` / `TypeMismatchException` / `ServletRequestBindingException` / `MissingServletRequestPartException` | `400` | `VALIDATION_ERROR` | `null` | `WARN` |
+| `NoResourceFoundException` | `404` | `NOT_FOUND` | `null` | `DEBUG` |
+| `HttpRequestMethodNotSupportedException` | `405` | `METHOD_NOT_ALLOWED` | `null` | `DEBUG` |
+| `HttpMediaTypeNotAcceptableException` | `406` | `NOT_ACCEPTABLE` | `null` | `DEBUG` |
+| `MaxUploadSizeExceededException` | `413` | `PAYLOAD_TOO_LARGE` | `null` | `WARN` |
+| `HttpMediaTypeNotSupportedException` | `415` | `UNSUPPORTED_MEDIA_TYPE` | `null` | `DEBUG` |
+| `ResponseStatusException` | `ex.getStatusCode()` | 按状态码映射语义码（4xx 透传 `reason` 或回退 HTTP 短语，5xx 统一脱敏） | `null` | 5xx `ERROR` / 404/405/406/415 `DEBUG` / 其余 4xx `WARN` |
+| `CryptoException` | `500` | `CRYPTO_ERROR` | `null`（统一脱敏，日志记录 `reason()`） | `ERROR` |
+| `Exception`（含未显式捕获的 `IllegalArgumentException`） | `500` | `INTERNAL_ERROR` | `null`（统一脱敏） | `ERROR` |
+
+#### 3. 作用范围边界与双层 Advice 协作
+
+- **作用范围**：`@RestControllerAdvice` 仅覆盖 `DispatcherServlet` 内 Handler 抛出的异常，不覆盖 Servlet Filter、Spring Security 认证/鉴权拒绝及容器级 `/error`；接入 Spring Security 的服务需在 `AuthenticationEntryPoint` / `AccessDeniedHandler` 中输出同一 `ApiResponse` 信封。
+- **双层 Advice 写法**：Starter 内仅注册唯一的兜底异常处理器 `SeedWebExceptionHandler`（`@Order(Ordered.LOWEST_PRECEDENCE)`）。业务项目如需拦截持久层异常（如 PG 唯一键冲突 `DataAccessException`）或领域专属异常，**必须显式标注更高优先级**：
+
+```java
+@RestControllerAdvice
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
+public class AppExceptionHandler {
+    // 仅处理业务/持久层专属异常，其余异常自动回落至 SeedWebExceptionHandler
+}
+```
+
+- **可选配置项**（`application.yml`）：
+
+```yaml
+seed:
+  web:
+    response:
+      enrich-enabled: true                                # 默认开启成功路径 traceId/timestamp 自动补齐
+    exception:
+      enabled: true                                       # 默认开启兜底全局异常处理
+      include-validation-details: true                    # 参数校验失败时是否在 data 返回字段错误 Map
+      default-internal-error-message: "Internal server error" # 500 兜底文案，可按需覆盖为中文
+```
+
 ### 当前已包含能力（`seed-core`）
+
+- **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码及 HTTP 语义业务异常基类。
 
 - **`Ulid`**（`cn.seedfire.kit.core.id.Ulid`）：26 位 Crockford Base32 编码的 ULID 生成、校验与时间戳解析。
 - **`Enums`**（`cn.seedfire.kit.core.enums.Enums`）：面向配置/持久化字符串的安全枚举解析，非法值快速失败并附带允许值清单。
