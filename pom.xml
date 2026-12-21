@@ -42,6 +42,7 @@
         <module>seed-spring-boot-starter-logging</module>
         <module>seed-spring-boot-starter-web</module>
         <module>seed-spring-boot-starter-webflux</module>
+        <module>seed-spring-boot-starter-redis</module>
     </modules>
 
     <properties>
