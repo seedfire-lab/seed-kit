@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -170,7 +171,11 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         if (this.pathPrefixes.isEmpty()) {
             return false;
         }
-        String normalizedPath = normalizeContainerPath(request.getRequestURI());
+        String rawUri = request.getRequestURI();
+        if (containsEncodedTraversalOrSeparator(rawUri)) {
+            return false;
+        }
+        String normalizedPath = normalizeContainerPath(rawUri);
         if (normalizedPath == null) {
             return true;
         }
@@ -328,6 +333,14 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
             normalized.add(p);
         }
         return Collections.unmodifiableList(normalized);
+    }
+
+    private static boolean containsEncodedTraversalOrSeparator(String rawUri) {
+        if (rawUri == null || rawUri.indexOf('%') < 0) {
+            return false;
+        }
+        String lower = rawUri.toLowerCase(Locale.ROOT);
+        return lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c");
     }
 
     /**

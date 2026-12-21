@@ -31,7 +31,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.3.0</version>
+            <version>0.4.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -147,7 +147,7 @@ seed:
 ### 轻量认证、Cookie 与开放 API 双向 AK/SK 签名（`seed-spring-boot-starter-web`，`v0.4.0`）
 
 - **`Hs256JwtCodec` / `SessionCookieSupport`**（`cn.seedfire.kit.web.auth.*`）：
-  - 基于 Jackson 3 `JsonMapper` 与纯 JDK `HmacSHA256`，校验密钥 `>= 32B`、`alg == "HS256"`、可选 `expectedIssuer`（`iss` 防同域跨服务串用）、秒级精度对齐、最大长度 8KB 截断及无状态 `revokedChecker` 与半程滑动续期 `shouldRenew`；
+  - 基于 Jackson 3 `JsonMapper` 与纯 JDK `HmacSHA256`，校验密钥 `>= 32B`、`alg == "HS256"`、可选 `expectedIssuer`（`iss` 防同域跨服务串用）、秒级精度对齐、超长（>8KB）直接 401 拒绝及无状态 `revokedChecker` 与半程滑动续期 `shouldRenew`；
   - `SessionCookieSupport` 强制 `HttpOnly=true`、拒绝 `SameSite=None + secure=false`、归一化子路径防串泄漏并校验 RFC 6265 Cookie 值字符集。
 - **开放 API 双向 AK/SK 签名**（`cn.seedfire.kit.web.signature.*`）：
   - 入站继承 `AbstractOpenApiSignatureFilter<P>` 并通过 `FilterRegistrationBean` 限定路径（如 `/open/*`，`setOrder(DEFAULT_FILTER_ORDER)` 晚于 `TraceIdFilter`），内置有界 `CachedBodyHttpServletRequest`（默认 10MB）、验签通过后再记 Nonce 防缓存污染、回调可抛 `SeedApiException` 区分 401/403/503，错误统一输出 5 字段 `ApiResponse`；

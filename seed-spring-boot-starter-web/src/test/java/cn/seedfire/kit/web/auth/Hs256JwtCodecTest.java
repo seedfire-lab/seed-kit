@@ -176,6 +176,9 @@ class Hs256JwtCodecTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> codec0.issue(principal, Duration.ofSeconds(Long.MAX_VALUE)))
                 .isInstanceOf(IllegalArgumentException.class);
+        AuthPrincipal oversizedPrincipal = AuthPrincipal.of("1", "u".repeat(7000), "ADMIN", AuthSources.LOCAL);
+        assertThatThrownBy(() -> codec0.issue(oversizedPrincipal, Duration.ofMinutes(5)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static String signRawPayload(String payloadJson) throws Exception {

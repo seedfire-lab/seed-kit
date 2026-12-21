@@ -151,6 +151,11 @@ public final class Hs256JwtCodec {
         String encodedPayload = URL_ENCODER.encodeToString(this.jsonMapper.writeValueAsBytes(payload));
         String signingInput = encodedHeader + "." + encodedPayload;
         String encodedSignature = URL_ENCODER.encodeToString(hmacSha256(signingInput));
+        String token = signingInput + "." + encodedSignature;
+        if (token.length() > MAX_TOKEN_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Issued JWT token exceeds maximum allowed length (" + MAX_TOKEN_LENGTH + "): " + token.length());
+        }
 
         AuthPrincipal issuedPrincipal = new AuthPrincipal(
                 principal.subjectId(),
@@ -161,7 +166,7 @@ public final class Hs256JwtCodec {
                 issuedAt,
                 expireAt
         );
-        return new IssuedToken(signingInput + "." + encodedSignature, issuedPrincipal, ttlSeconds);
+        return new IssuedToken(token, issuedPrincipal, ttlSeconds);
     }
 
     /** 验签并解析 JWT（不做额外撤销检查）。 */

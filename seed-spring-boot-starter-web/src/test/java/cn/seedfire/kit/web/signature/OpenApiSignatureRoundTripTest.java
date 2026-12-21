@@ -187,12 +187,16 @@ class OpenApiSignatureRoundTripTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("public"));
 
-        // Matrix parameter & path traversal attempts MUST NOT bypass /open prefix protection
+        // Matrix parameter, path traversal & encoded traversal attempts MUST NOT bypass /open prefix protection
         mockMvc.perform(get("/open;jsessionid=xyz/ping"))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/../open/ping"))
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(get(URI.create("http://localhost//open/ping")))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(URI.create("http://localhost/foo/%2e%2e/open/ping")))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(URI.create("http://localhost/open%2fping")))
                 .andExpect(status().isUnauthorized());
 
         // Unknown appKey -> 401
@@ -360,6 +364,20 @@ class OpenApiSignatureRoundTripTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new TestSignatureFilter(usedNonces, nonceAcquireCalls, 256, List.of("/open;x"), FIXED_CLOCK))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TestSignatureFilter(usedNonces, nonceAcquireCalls, -1, List.of("/open"), FIXED_CLOCK))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AbstractOpenApiSignatureFilter<String>(
+                SeedSignatureHeaders.DEFAULTS, Duration.ofSeconds(-1), 256, List.of("/open"), JSON, FIXED_CLOCK) {
+            @Override protected Optional<VerifiedCredential<String>> resolveCredential(String appKey) { return Optional.empty(); }
+            @Override protected boolean tryAcquireNonce(String nonceScope, String nonce) { return true; }
+            @Override protected void onAuthenticated(HttpServletRequest request, String principal) {}
+        }).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AbstractOpenApiSignatureFilter<String>(
+                SeedSignatureHeaders.DEFAULTS, Duration.ofMillis(500), 256, List.of("/open"), JSON, FIXED_CLOCK) {
+            @Override protected Optional<VerifiedCredential<String>> resolveCredential(String appKey) { return Optional.empty(); }
+            @Override protected boolean tryAcquireNonce(String nonceScope, String nonce) { return true; }
+            @Override protected void onAuthenticated(HttpServletRequest request, String principal) {}
+        }).isInstanceOf(IllegalArgumentException.class);
 
         // 2. Empty pathPrefixes intercepts all requests (delegating scoping to FilterRegistrationBean)
         MockMvc unscopedMvc = MockMvcBuilders.standaloneSetup(new OpenApiDemoController())
