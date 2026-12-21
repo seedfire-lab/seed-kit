@@ -70,6 +70,7 @@ public class SeedDistributedLock {
      *
      * <p>内置本地 {@code released} 标志：显式调用 {@link #unlock(LockHandle)} 后再触发 {@link #close()} 时幂等跳过，
      * 不重复访问 Redis 亦不打无意义 {@code WARN}；{@link #close()} 遇异常仅记录 {@code WARN}，不覆盖业务主异常。
+     * 若显式解锁因网络抖动发生响应丢失，{@link #close()} 虽会再次尝试解锁，但 Lua 按 {@code ownerToken} 比对天然幂等安全，不会误删他人锁。
      */
     public static final class LockHandle implements AutoCloseable {
 
