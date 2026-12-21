@@ -38,6 +38,25 @@ class SafePlaceholderRendererTest {
                 false);
         assertThat(res.renderedText())
                 .isEqualTo("<p>Hello &lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;</p>");
+
+        SafePlaceholderRenderer.RenderResult maskedHtml = SafePlaceholderRenderer.renderHtml(
+                "<p>Code: ${code}</p>",
+                List.of("code"),
+                Map.of("code", "<b>123</b>"),
+                true);
+        assertThat(maskedHtml.renderedText()).isEqualTo("<p>Code: &lt;b&gt;123&lt;/b&gt;</p>");
+        assertThat(maskedHtml.maskedText()).isEqualTo("<p>Code: ***</p>");
+    }
+
+    @Test
+    void allowsTemplateWithoutPlaceholdersEvenWithEmptyWhitelist() {
+        SafePlaceholderRenderer.RenderResult res = SafePlaceholderRenderer.renderPlainText(
+                "Plain static message",
+                List.of(),
+                null,
+                true);
+        assertThat(res.renderedText()).isEqualTo("Plain static message");
+        assertThat(res.maskedText()).isEqualTo("Plain static message");
     }
 
     @Test

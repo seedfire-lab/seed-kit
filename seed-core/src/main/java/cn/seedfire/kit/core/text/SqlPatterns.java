@@ -27,9 +27,13 @@ public final class SqlPatterns {
      * 使用指定转义字符转义 SQL {@code LIKE} 通配符（转义符自身、{@code %}、{@code _}）。
      *
      * @param keyword    原始关键字（{@code null} 返回 {@code null}）
-     * @param escapeChar SQL {@code ESCAPE} 子句对应的转义字符
+     * @param escapeChar SQL {@code ESCAPE} 子句对应的转义字符（不可为 {@code %}、{@code _}、{@code \0} 或空白字符）
+     * @throws IllegalArgumentException {@code escapeChar} 为非法转义字符时抛出
      */
     public static String escapeLike(String keyword, char escapeChar) {
+        if (escapeChar == '%' || escapeChar == '_' || escapeChar == '\0' || Character.isWhitespace(escapeChar)) {
+            throw new IllegalArgumentException("Invalid SQL LIKE escape character: " + escapeChar);
+        }
         if (keyword == null) {
             return null;
         }

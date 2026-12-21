@@ -37,11 +37,13 @@ class PasswordHasherTest {
         assertThat(hasher.matches("pwd", "pbkdf2$1000001$" + validSalt + "$" + validHash)).isFalse();
         assertThat(hasher.matches("pwd", "pbkdf2$notanumber$" + validSalt + "$" + validHash)).isFalse();
 
-        // Salt too short (< 8B) or hash too short (< 16B) / too long (> 64B)
+        // Salt too short (< 8B) or too long (> 64B); hash too short (< 16B) or too long (> 64B)
         String shortSalt = Base64.getEncoder().encodeToString(new byte[4]);
+        String hugeSalt = Base64.getEncoder().encodeToString(new byte[65]);
         String shortHash = Base64.getEncoder().encodeToString(new byte[8]);
         String hugeHash = Base64.getEncoder().encodeToString(new byte[65]);
         assertThat(hasher.matches("pwd", "pbkdf2$10000$" + shortSalt + "$" + validHash)).isFalse();
+        assertThat(hasher.matches("pwd", "pbkdf2$10000$" + hugeSalt + "$" + validHash)).isFalse();
         assertThat(hasher.matches("pwd", "pbkdf2$10000$" + validSalt + "$" + shortHash)).isFalse();
         assertThat(hasher.matches("pwd", "pbkdf2$10000$" + validSalt + "$" + hugeHash)).isFalse();
 
@@ -62,6 +64,10 @@ class PasswordHasherTest {
         assertThat(legacyHasher.needsRehash(legacyEncoded)).isFalse();
         assertThat(strongHasher.needsRehash("invalid-format")).isFalse();
 
+        assertThat(new PasswordHasher(PasswordHasher.MIN_ITERATIONS).iterations())
+                .isEqualTo(PasswordHasher.MIN_ITERATIONS);
+        assertThat(new PasswordHasher(PasswordHasher.MAX_ITERATIONS).iterations())
+                .isEqualTo(PasswordHasher.MAX_ITERATIONS);
         assertThatThrownBy(() -> new PasswordHasher(9_999)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PasswordHasher(1_000_001)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> legacyHasher.hash("")).isInstanceOf(IllegalArgumentException.class);

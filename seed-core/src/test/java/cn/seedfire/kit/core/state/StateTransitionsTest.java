@@ -53,6 +53,28 @@ class StateTransitionsTest {
                 .isInstanceOf(SeedApiException.class)
                 .extracting(ex -> ((SeedApiException) ex).errorCode())
                 .isEqualTo("INVALID_PAY_STATE");
+
+        // Valid transition must NOT invoke exceptionSupplier
+        boolean[] invoked = { false };
+        machine.requireTransition(PayStatus.PENDING, PayStatus.PAID, () -> {
+            invoked[0] = true;
+            return new IllegalStateException("should not run");
+        });
+        assertThat(invoked[0]).isFalse();
+    }
+
+    @Test
+    void builtInstanceIsIsolatedFromSubsequentBuilderMutationsAndRejectsNullTargets() {
+        StateTransitions.Builder<PayStatus> builder = StateTransitions.builder(PayStatus.class)
+                .allow(PayStatus.PENDING, PayStatus.PAID);
+        StateTransitions<PayStatus> snapshot = builder.build();
+
+        builder.allow(PayStatus.PENDING, PayStatus.CLOSED);
+        assertThat(snapshot.canTransition(PayStatus.PENDING, PayStatus.CLOSED)).isFalse();
+
+        assertThatThrownBy(() -> StateTransitions.builder(PayStatus.class)
+                .allowAll(PayStatus.PENDING, java.util.Arrays.asList(PayStatus.PAID, null)))
+                .isInstanceOf(NullPointerException.class);
     }
 
     @Test

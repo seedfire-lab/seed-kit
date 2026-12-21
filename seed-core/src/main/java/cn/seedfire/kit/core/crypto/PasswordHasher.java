@@ -16,7 +16,7 @@ import javax.crypto.spec.PBEKeySpec;
  * <p><b>安全加固</b>：
  * <ul>
  *   <li>校验时使用 {@link MessageDigest#isEqual} 执行常量时间比对；</li>
- *   <li>严格限制解析出的迭代次数在 {@value #MIN_ITERATIONS} ~ {@value #MAX_ITERATIONS}、盐长度 {@code >=} {@value #MIN_SALT_BYTES} 字节、
+ *   <li>严格限制解析出的迭代次数在 {@value #MIN_ITERATIONS} ~ {@value #MAX_ITERATIONS}、盐长度在 {@value #MIN_SALT_BYTES} ~ {@value #MAX_SALT_BYTES} 字节、
  *       哈希长度在 {@value #MIN_HASH_BYTES} ~ {@value #MAX_HASH_BYTES} 字节，抵御篡改密文触发空盐绕过或 CPU/内存 DoS；</li>
  *   <li>提供 {@link #needsRehash(String)} 支持未来提升迭代次数时在登录流程中无缝平滑升级历史口令哈希。</li>
  * </ul>

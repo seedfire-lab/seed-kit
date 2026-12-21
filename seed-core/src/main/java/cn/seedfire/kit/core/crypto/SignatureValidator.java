@@ -48,13 +48,17 @@ public final class SignatureValidator {
     /**
      * 校验给定 Epoch 秒时间戳是否在允许时钟偏移窗口内（{@code |now - timestamp| <= maxClockSkew}）。
      *
-     * <p>内部采用 {@link BigInteger} 计算差值，杜绝极大时间戳相减溢出；同时自然拒绝误传的毫秒级时间戳。
+     * <p>鉴于协议头 {@code X-Seed-Timestamp} 为整秒语义，{@code maxClockSkew} 须为非负整秒（{@code getNano() == 0}），
+     * 避免亚秒级配置被静默截断；内部采用 {@link BigInteger} 计算差值杜绝溢出，同时自然拒绝误传的毫秒级时间戳。
      */
     public static boolean isTimestampWithinSkew(long timestampSeconds, Clock clock, Duration maxClockSkew) {
         Objects.requireNonNull(clock, "clock must not be null");
         Objects.requireNonNull(maxClockSkew, "maxClockSkew must not be null");
         if (maxClockSkew.isNegative()) {
             throw new IllegalArgumentException("maxClockSkew must not be negative: " + maxClockSkew);
+        }
+        if (maxClockSkew.getNano() != 0) {
+            throw new IllegalArgumentException("maxClockSkew must be a whole number of seconds: " + maxClockSkew);
         }
         long nowSeconds = clock.instant().getEpochSecond();
         BigInteger diff = BigInteger.valueOf(timestampSeconds)

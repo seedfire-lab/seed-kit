@@ -1,6 +1,7 @@
 package cn.seedfire.kit.core.text;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
 
@@ -20,5 +21,13 @@ class SqlPatternsTest {
         assertThat(SqlPatterns.startsWithLike("  ak_sg ")).isEqualTo("ak\\_sg%");
         assertThat(SqlPatterns.startsWithLike("")).isNull();
         assertThat(SqlPatterns.startsWithLike(null)).isNull();
+    }
+
+    @Test
+    void rejectsIllegalCustomEscapeCharacters() {
+        assertThatThrownBy(() -> SqlPatterns.escapeLike("abc", '%')).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqlPatterns.escapeLike("abc", '_')).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqlPatterns.escapeLike("abc", '\0')).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SqlPatterns.escapeLike("abc", ' ')).isInstanceOf(IllegalArgumentException.class);
     }
 }

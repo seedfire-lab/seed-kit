@@ -26,6 +26,12 @@ class SignatureValidatorTest {
 
         assertThatThrownBy(() -> new SeedSignatureHeaders(" ", "X-Ts", "X-Nonce", "X-Sig"))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedSignatureHeaders("X-App\r\nEvil", "X-Ts", "X-Nonce", "X-Sig"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedSignatureHeaders("X App", "X-Ts", "X-Nonce", "X-Sig"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedSignatureHeaders("X-App:1", "X-Ts", "X-Nonce", "X-Sig"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -61,10 +67,16 @@ class SignatureValidatorTest {
         // Milliseconds accidentally passed should be rejected
         assertThat(SignatureValidator.isValidTimestamp("1700000000000", fixedClock, skew)).isFalse();
         // Extreme values must not overflow
+        assertThat(SignatureValidator.isValidTimestamp(null, fixedClock, skew)).isFalse();
+        assertThat(SignatureValidator.isValidTimestamp("", fixedClock, skew)).isFalse();
         assertThat(SignatureValidator.isTimestampWithinSkew(Long.MAX_VALUE, fixedClock, skew)).isFalse();
         assertThat(SignatureValidator.isTimestampWithinSkew(Long.MIN_VALUE, fixedClock, skew)).isFalse();
 
         assertThatThrownBy(() -> SignatureValidator.isTimestampWithinSkew(1_700_000_000L, fixedClock, Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SignatureValidator.isTimestampWithinSkew(1_700_000_000L, fixedClock, Duration.ofMillis(500)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SignatureValidator.isTimestampWithinSkew(1_700_000_000L, fixedClock, Duration.ofSeconds(300, 1)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -38,6 +38,7 @@ class DataMaskerTest {
         assertThat(DataMasker.maskEmail("no-at-sign")).isEqualTo("no****gn");
         assertThat(DataMasker.maskEmail("@seedfire.cn")).isEqualTo("@s****cn");
         assertThat(DataMasker.maskEmail("alice@")).isEqualTo("a****");
+        assertThat(DataMasker.maskEmail("alias@b@c")).isEqualTo("al****@c");
     }
 
     @Test
@@ -59,6 +60,7 @@ class DataMaskerTest {
         assertThat(DataMasker.maskPrefix("abcdef", 4)).isEqualTo("abcd****");
         assertThat(DataMasker.maskPrefix("abcd", 4)).isEqualTo("****");
         assertThat(DataMasker.maskPrefix("abcdef", 0)).isEqualTo("****");
+        assertThat(DataMasker.maskPrefix("abcdef", -2)).isEqualTo("****");
     }
 
     @Test
@@ -70,12 +72,22 @@ class DataMaskerTest {
         assertThat(DataMasker.maskIp("::1")).isEqualTo("::****");
         assertThat(DataMasker.maskIp("::")).isEqualTo("::****");
         assertThat(DataMasker.maskIp("not-an-ip")).isEqualTo("no****ip");
+        // Non-IP text containing colons MUST fall back to maskGeneric rather than leaking
+        assertThat(DataMasker.maskIp("http://x")).isEqualTo("ht****/x");
+        assertThat(DataMasker.maskIp("a:b")).isEqualTo("a****");
     }
 
     @Test
     void masksIdCardsBankCardsAndNamesIncludingSurrogatePairs() {
         assertThat(DataMasker.maskIdCard("110101199001011234")).isEqualTo("110****1234");
+        assertThat(DataMasker.maskIdCard("11010190010")).isEqualTo("110****0010"); // length 11 boundary
+        assertThat(DataMasker.maskIdCard("12345678")).isEqualTo("12****78"); // short falls back to generic
+        assertThat(DataMasker.maskIdCard("1234567890")).isEqualTo("12****90"); // length 10 falls back
+
         assertThat(DataMasker.maskBankCard("6222021234567890123")).isEqualTo("6222****0123");
+        assertThat(DataMasker.maskBankCard("622202123456")).isEqualTo("6222****3456"); // length 12 boundary
+        assertThat(DataMasker.maskBankCard("123456789")).isEqualTo("12****89"); // short falls back to generic
+        assertThat(DataMasker.maskBankCard("12345678901")).isEqualTo("12****01"); // length 11 falls back
 
         assertThat(DataMasker.maskName("张")).isEqualTo("*");
         assertThat(DataMasker.maskName("张三")).isEqualTo("张*");

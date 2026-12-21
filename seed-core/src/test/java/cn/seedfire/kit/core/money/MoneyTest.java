@@ -39,6 +39,12 @@ class MoneyTest {
                 .isEqualTo(Money.cnyFen(1235L));
         assertThat(Money.ofMajor(new BigDecimal("12.345"), "CNY", RoundingMode.DOWN))
                 .isEqualTo(Money.cnyFen(1234L));
+        assertThat(Money.ofMajor(new BigDecimal("-12.345"), "CNY", RoundingMode.HALF_UP))
+                .isEqualTo(Money.cnyFen(-1235L));
+        assertThat(Money.ofMajor(new BigDecimal("-12.345"), "CNY", RoundingMode.DOWN))
+                .isEqualTo(Money.cnyFen(-1234L));
+        assertThatThrownBy(() -> Money.ofMajor(new BigDecimal("12.345"), "CNY", RoundingMode.UNNECESSARY))
+                .isInstanceOf(ArithmeticException.class);
     }
 
     @Test
@@ -74,6 +80,8 @@ class MoneyTest {
         assertThat(b.multiply(3L)).isEqualTo(Money.cnyFen(750L));
         assertThat(Money.cnyFen(1001L).multiply(new BigDecimal("0.006"), RoundingMode.HALF_UP))
                 .isEqualTo(Money.cnyFen(6L));
+        assertThat(Money.cnyFen(1000L).multiply(new BigDecimal("-0.1"), RoundingMode.HALF_UP))
+                .isEqualTo(Money.cnyFen(-100L));
 
         assertThat(a.greaterThan(b)).isTrue();
         assertThat(b.lessThan(a)).isTrue();
@@ -90,9 +98,15 @@ class MoneyTest {
         assertThatThrownBy(() -> Money.sum(Money.CNY, List.of(a, usd)))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // Overflow guards
+        // Overflow & null element guards
         assertThatThrownBy(() -> Money.cnyFen(Long.MAX_VALUE).add(Money.cnyFen(1L)))
                 .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> Money.cnyFen(Long.MIN_VALUE).subtract(Money.cnyFen(1L)))
+                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> Money.sum(Money.CNY, List.of(Money.cnyFen(Long.MAX_VALUE), Money.cnyFen(1L))))
+                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> Money.sum(Money.CNY, java.util.Arrays.asList(a, null)))
+                .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> Money.cnyFen(Long.MIN_VALUE).negate())
                 .isInstanceOf(ArithmeticException.class);
         assertThatThrownBy(() -> Money.cnyFen(Long.MIN_VALUE).abs())
@@ -119,10 +133,14 @@ class MoneyTest {
         assertThat(withZero).containsExactly(
                 Money.cnyFen(0L), Money.cnyFen(51L), Money.cnyFen(0L), Money.cnyFen(50L));
 
-        // Negative amount (refund / credit note)
+        // Negative amount (refund / credit note): equal, unequal, and zero weights
         List<Money> negEqual = Money.cnyFen(-100L).allocateEqually(3);
         assertThat(negEqual).containsExactly(Money.cnyFen(-34L), Money.cnyFen(-33L), Money.cnyFen(-33L));
         assertThat(Money.sum(Money.CNY, negEqual)).isEqualTo(Money.cnyFen(-100L));
+        List<Money> negWeighted = Money.cnyFen(-100L).allocate(0, 1, 2, 3);
+        assertThat(negWeighted).containsExactly(
+                Money.cnyFen(0L), Money.cnyFen(-17L), Money.cnyFen(-33L), Money.cnyFen(-50L));
+        assertThat(Money.sum(Money.CNY, negWeighted)).isEqualTo(Money.cnyFen(-100L));
 
         // Long.MIN_VALUE boundary
         List<Money> minSplit = Money.cnyFen(Long.MIN_VALUE).allocateEqually(2);

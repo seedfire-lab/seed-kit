@@ -46,5 +46,17 @@ class SeedApiExceptionTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new SeedApiException(600, "ERR", "out of range"))
                 .isInstanceOf(IllegalArgumentException.class);
+
+        // Blank custom errorCode on 4xx factories must fall back to matching 4xx standard code, never INTERNAL_ERROR
+        assertThat(SeedApiException.unauthorized("   ", "bad").errorCode())
+                .isEqualTo(CommonErrorCodes.UNAUTHORIZED);
+        assertThat(SeedApiException.unauthorized(null, "bad").errorCode())
+                .isEqualTo(CommonErrorCodes.UNAUTHORIZED);
+        assertThat(SeedApiException.forbidden("  ", "denied").errorCode())
+                .isEqualTo(CommonErrorCodes.FORBIDDEN);
+        assertThat(SeedApiException.conflict("", "conflict", null).errorCode())
+                .isEqualTo(CommonErrorCodes.CONFLICT);
+        assertThat(SeedApiException.tooManyRequests(null, "limited", null).errorCode())
+                .isEqualTo(CommonErrorCodes.TOO_MANY_REQUESTS);
     }
 }

@@ -49,7 +49,7 @@ public final class DataMasker {
 
     /**
      * 邮箱脱敏：保留本地名首字符（按 Unicode 码点）与 {@code @domain}（如 {@code a***@seedfire.cn}）；
-     * 非法格式（无 {@code @} 或位于首尾）退化为 {@link #maskGeneric(String)}。
+     * 非法格式（无 {@code @}、含多个 {@code @} 或 {@code @} 位于首尾）退化为 {@link #maskGeneric(String)}。
      */
     public static String maskEmail(String email) {
         if (email == null || email.isBlank()) {
@@ -57,7 +57,7 @@ public final class DataMasker {
         }
         String s = email.strip();
         int at = s.indexOf('@');
-        if (at <= 0 || at == s.length() - 1) {
+        if (at <= 0 || at == s.length() - 1 || at != s.lastIndexOf('@')) {
             return maskGeneric(s);
         }
         int firstCharLen = Character.charCount(s.codePointAt(0));
@@ -119,53 +119,54 @@ public final class DataMasker {
     }
 
     /**
-     * IP 地址脱敏：IPv4 隐去末段（如 {@code 203.0.113.***}），
-     * IPv6 保留前 2 组并兼容压缩写法（如 {@code 2001:db8:****}、{@code fe80::****}、{@code ::****}），
-     * 非 IP 格式退化为 {@link #maskGeneric(String)}。
+     * IP 地址脱敏：先通过 {@link IpAddresses#isValidLiteral(String)} 校验合法性（不触发 DNS 解析），
+     * IPv4 隐去末段（如 {@code 203.0.113.***}），IPv6 保留前 2 组并兼容压缩写法（如 {@code 2001:db8:****}、{@code fe80::****}、{@code ::****}）；
+     * 非合法 IP 字面量（含带冒号的非 IP 文本如 URL）统一退化为 {@link #maskGeneric(String)}。
      */
     public static String maskIp(String ip) {
         if (ip == null || ip.isBlank()) {
             return ip;
         }
         String s = ip.strip();
-        if (s.indexOf(':') < 0 && IpAddresses.isValidLiteral(s)) {
+        if (!IpAddresses.isValidLiteral(s)) {
+            return maskGeneric(s);
+        }
+        if (s.indexOf(':') < 0) {
             int lastDot = s.lastIndexOf('.');
             if (lastDot > 0) {
                 return s.substring(0, lastDot + 1) + "***";
             }
+            return maskGeneric(s);
         }
-        if (s.indexOf(':') >= 0) {
-            String[] parts = s.split(":", -1);
-            if (parts.length >= 2 && !parts[0].isEmpty() && !parts[1].isEmpty()) {
-                return parts[0] + ":" + parts[1] + ":" + MASK;
-            }
-            if (parts.length >= 2 && !parts[0].isEmpty()) {
-                return parts[0] + "::" + MASK;
-            }
-            return "::" + MASK;
+        String[] parts = s.split(":", -1);
+        if (parts.length >= 2 && !parts[0].isEmpty() && !parts[1].isEmpty()) {
+            return parts[0] + ":" + parts[1] + ":" + MASK;
         }
-        return maskGeneric(s);
+        if (parts.length >= 2 && !parts[0].isEmpty()) {
+            return parts[0] + "::" + MASK;
+        }
+        return "::" + MASK;
     }
 
-    /** 身份证号脱敏：长度 {@code > 7} 时保留前 3 后 4，否则退化为 {@link #maskGeneric(String)}。 */
+    /** 身份证号脱敏：长度 {@code >= 11}（至少遮蔽 4 位）时保留前 3 后 4，否则退化为 {@link #maskGeneric(String)}。 */
     public static String maskIdCard(String idCard) {
         if (idCard == null || idCard.isBlank()) {
             return idCard;
         }
         String s = idCard.strip();
-        if (s.length() > 7) {
+        if (s.length() >= 11) {
             return s.substring(0, 3) + MASK + s.substring(s.length() - 4);
         }
         return maskGeneric(s);
     }
 
-    /** 银行卡号脱敏：长度 {@code > 8} 时保留前 4 后 4，否则退化为 {@link #maskGeneric(String)}。 */
+    /** 银行卡号脱敏：长度 {@code >= 12}（至少遮蔽 4 位）时保留前 4 后 4，否则退化为 {@link #maskGeneric(String)}。 */
     public static String maskBankCard(String cardNo) {
         if (cardNo == null || cardNo.isBlank()) {
             return cardNo;
         }
         String s = cardNo.strip();
-        if (s.length() > 8) {
+        if (s.length() >= 12) {
             return s.substring(0, 4) + MASK + s.substring(s.length() - 4);
         }
         return maskGeneric(s);
