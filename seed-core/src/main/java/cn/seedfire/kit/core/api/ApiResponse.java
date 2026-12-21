@@ -52,6 +52,30 @@ public record ApiResponse<T>(
         return new ApiResponse<>(CommonErrorCodes.OK, message, data, traceId, Instant.now());
     }
 
+    /**
+     * 构造自定义提示文案、无数据载荷的成功响应（{@code traceId} 为 {@code null}，可由 Web 层自动补齐）。
+     *
+     * @param message 面向调用方的提示文案
+     * @return 成功响应信封
+     */
+    public static ApiResponse<Void> okWithMessage(String message) {
+        return new ApiResponse<>(CommonErrorCodes.OK, message, null, null, Instant.now());
+    }
+
+    /**
+     * 构造自定义提示文案与数据载荷的成功响应（{@code traceId} 为 {@code null}，可由 Web 层自动补齐）。
+     *
+     * <p>与 {@link #ok(Object, String)} 区分命名，避免载荷为 {@link String} 时产生重载歧义。
+     *
+     * @param message 面向调用方的提示文案
+     * @param data    业务数据载荷（可为 {@code null}）
+     * @param <T>     业务载荷类型
+     * @return 成功响应信封
+     */
+    public static <T> ApiResponse<T> okWithMessage(String message, T data) {
+        return new ApiResponse<>(CommonErrorCodes.OK, message, data, null, Instant.now());
+    }
+
     /** 构造无明细载荷的错误响应。 */
     public static <T> ApiResponse<T> error(String code, String message, String traceId) {
         return new ApiResponse<>(code, message, null, traceId, Instant.now());

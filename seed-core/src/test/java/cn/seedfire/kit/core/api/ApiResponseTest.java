@@ -28,6 +28,18 @@ class ApiResponseTest {
         assertThat(tracedOk.success()).isTrue();
         assertThat(tracedOk.message()).isEqualTo("操作成功");
         assertThat(tracedOk.traceId()).isEqualTo("trace-001");
+
+        ApiResponse<Void> msgOnlyOk = ApiResponse.okWithMessage("路由已删除");
+        assertThat(msgOnlyOk.success()).isTrue();
+        assertThat(msgOnlyOk.message()).isEqualTo("路由已删除");
+        assertThat(msgOnlyOk.data()).isNull();
+        assertThat(msgOnlyOk.traceId()).isNull();
+
+        ApiResponse<String> msgDataOk = ApiResponse.okWithMessage("路由创建成功", "route-01");
+        assertThat(msgDataOk.success()).isTrue();
+        assertThat(msgDataOk.message()).isEqualTo("路由创建成功");
+        assertThat(msgDataOk.data()).isEqualTo("route-01");
+        assertThat(msgDataOk.traceId()).isNull();
     }
 
     @Test
