@@ -271,8 +271,8 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
                 collectLingerBatch(batch);
                 flushBatch(batch);
             }
-        } catch (Error fatal) {
-            // 致命 Error 导致后台线程退出时：切入停机态阻止新事件灌入死队列，并统计当前批次与队列残留
+        } catch (Throwable fatal) {
+            // 致命 Error 或未预期异常导致后台线程退出时：切入停机态阻止新事件灌入死队列，并统计当前批次与队列残留
             this.stateLock.writeLock().lock();
             try {
                 this.draining.set(true);
@@ -291,8 +291,10 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
                     .addKeyValue("droppedCount", totalDropped)
                     .addKeyValue("fatalWorkerExit", true)
                     .setCause(fatal)
-                    .log("Audit dispatcher worker terminated by fatal Error; dropped {} events", totalDropped);
-            throw fatal;
+                    .log("Audit dispatcher worker terminated unexpectedly; dropped {} events", totalDropped);
+            if (fatal instanceof Error err) {
+                throw err;
+            }
         } finally {
             if (!normalExit) {
                 this.stateLock.writeLock().lock();
@@ -375,20 +377,28 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
     }
 
     private void flushBatch(List<AuditEvent> rawBatch) {
-        List<AuditEvent> processedBatch = processBatchPayloads(rawBatch);
-        List<AuditEvent> immutableBatch = Collections.unmodifiableList(processedBatch);
+        int batchCount = rawBatch.size();
+        boolean flushed = false;
         try {
+            List<AuditEvent> processedBatch = processBatchPayloads(rawBatch);
+            List<AuditEvent> immutableBatch = Collections.unmodifiableList(processedBatch);
             this.sink.writeBatch(immutableBatch);
-            this.metrics.recordFlushed(immutableBatch.size());
+            flushed = true;
         } catch (Exception ex) {
-            int droppedCount = immutableBatch.size();
-            this.metrics.recordDropped(AuditMetricsRecorder.REASON_SINK_ERROR, droppedCount);
+            this.metrics.recordDropped(AuditMetricsRecorder.REASON_SINK_ERROR, batchCount);
             log.atError()
                     .addKeyValue("auditFallback", true)
                     .addKeyValue("auditDropReason", AuditMetricsRecorder.REASON_SINK_ERROR)
-                    .addKeyValue("droppedCount", droppedCount)
+                    .addKeyValue("droppedCount", batchCount)
                     .setCause(ex)
-                    .log("AuditLogSink.writeBatch failed; dropped {} audit events", droppedCount);
+                    .log("AuditLogSink.writeBatch failed; dropped {} audit events", batchCount);
+        }
+        if (flushed) {
+            try {
+                this.metrics.recordFlushed(batchCount);
+            } catch (RuntimeException ex) {
+                log.warn("Failed to record flushed audit metrics for batch size {}", batchCount, ex);
+            }
         }
     }
 

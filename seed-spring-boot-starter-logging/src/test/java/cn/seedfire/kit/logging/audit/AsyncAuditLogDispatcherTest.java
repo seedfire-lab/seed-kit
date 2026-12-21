@@ -233,12 +233,12 @@ class AsyncAuditLogDispatcherTest {
             assertThat(registry.counter(MicrometerAuditMetricsRecorder.METRIC_DROPPED, "reason", "queue_full").count())
                     .isEqualTo(dropped);
 
-            // Assert queue_full ERROR fallback log is rate-limited (1 log within 1s window) and NEVER leaks payload
+            // Assert queue_full ERROR fallback log is rate-limited (1..2 logs if 1s boundary crossed on slow CI) and NEVER leaks payload
             List<ILoggingEvent> queueFullLogs = appender.list.stream()
                     .filter(e -> e.getLevel() == Level.ERROR
                             && e.getFormattedMessage().contains("queue_full"))
                     .toList();
-            assertThat(queueFullLogs).hasSize(1);
+            assertThat(queueFullLogs.size()).isBetween(1, 2);
             for (ILoggingEvent logEvent : queueFullLogs) {
                 assertThat(logEvent.getFormattedMessage()).doesNotContain(rawSecretMarker);
                 assertThat(logEvent.getKeyValuePairs())
