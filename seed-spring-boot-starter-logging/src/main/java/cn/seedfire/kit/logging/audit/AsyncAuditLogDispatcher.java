@@ -13,8 +13,11 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,21 +35,24 @@ import cn.seedfire.kit.core.trace.TraceIds;
  *
  * <p><b>核心架构契约</b>：
  * <ul>
- *   <li><b>业务线程零阻塞</b>：{@link #publish(AuditEvent)} 仅在调用线程捕获 MDC {@code traceId} 与默认 {@code service}
- *       并执行非阻塞 {@code ArrayBlockingQueue.offer}，绝不执行正则脱敏或数据库 I/O；</li>
- *   <li><b>后台线程有界 Linger 攒批与脱敏左移</b>：单工作线程（{@code seed-audit-dispatcher}）串行攒批，
- *       首条到达后最多等待 {@code flushInterval} 或凑满 {@code batchSize} 或进入停机即刷盘（有意限制并发度以保护下游连接池）；
- *       刷盘前对敏感键统一掩码为 {@code ***}、对非敏感 {@code String} 脱敏并截断至 512 UTF-8 字节、
+ *   <li><b>默认非阻塞、并发计数严格守恒</b>：{@link #publish(AuditEvent)} 在读写锁的读锁内完成状态检查与
+ *       {@code ArrayBlockingQueue.offer}，{@link #stop()} 在写锁内切换停机标志并唤醒后台线程，
+ *       彻底消除停机瞬间的并发竞态，保证 {@code published == flushed + dropped} 严格守恒；</li>
+ *   <li><b>后台单守护线程有界 Linger 攒批与脱敏左移</b>：工作线程（{@code seed-audit-dispatcher}，守护线程）串行攒批，
+ *       首条到达后最多等待 {@code flushInterval} 或凑满 {@code batchSize} 或进入停机即刷盘；
+ *       刷盘前始终对字符串 {@code payload} 施加 {@value #MAX_PAYLOAD_STRING_BYTES} 字节安全截断（与脱敏开关解耦），
+ *       开启 {@code sanitizePayload} 时按配置的脱敏掩码（默认 {@code ***}）掩码敏感键、调用
+ *       {@link LogMessageSanitizer#sanitizeAndTruncateUtf8(String, int)} 清洗非敏感字符串，
  *       非敏感 {@code Number}/{@code Boolean}/{@code Instant}/{@code UUID}/{@code Enum} 原样保留类型；</li>
- *   <li><b>At-Most-Once 与安全降级</b>：队列满（{@code queue_full}）或停机期拒绝（{@code shutting_down}）时，
- *       仅输出元数据 {@code ERROR} 降级日志（附 {@code auditFallback=true}，<b>绝不打印未脱敏 {@code payload}</b>）；
- *       {@link AuditLogSink#writeBatch(List)} 抛异常时不重试，整批按 {@code batch.size()} 记为 {@code sink_error}
- *       （若 Sink 部分写入后抛异常，整批仍计为丢弃），后台线程保持存活继续消费后续批次；</li>
+ *   <li><b>At-Most-Once 与限频纯元数据降级</b>：队列满（{@code queue_full}）或停机期拒绝（{@code shutting_down}）时，
+ *       指标逐条精确累加，降级 {@code ERROR} 日志按每秒最多 1 条限频采样并附带 {@code suppressedCount} 折叠计数，
+ *       且仅输出元数据（附 {@code auditFallback=true}，<b>绝不打印未脱敏 {@code payload}</b>）；
+ *       {@link AuditLogSink#writeBatch(List)} 抛 {@link Exception} 时不重试、整批按 {@code batch.size()} 记为 {@code sink_error}；
+ *       若遭遇致命 {@link Error} 导致后台线程退出，自动置停机态并排空残留计入 {@code sink_error}，杜绝死队列静默堆积；</li>
  *   <li><b>优雅停机相位避让</b>：{@link #LIFECYCLE_PHASE} 固定为 {@code SmartLifecycle.DEFAULT_PHASE - 3072}，
  *       严格晚于 Spring Boot 4.2 的 {@code WebServerGracefulShutdownLifecycle}（{@code -1024}）、
  *       {@code WebServerStartStopLifecycle}（{@code -2048}）与默认定时/异步执行器（{@code DEFAULT_PHASE}）停止，
- *       并早于 {@code DisposableBean} 销毁数据库连接池，确保先停流量、再排空审计队列、最后关连接池
- *       （若排空超时后极慢 Sink 仍在执行，可能与随后销毁的 {@code DataSource} 竞争，业务应保证单批耗时远小于停机超时）。</li>
+ *       并早于 {@code DisposableBean} 销毁数据库连接池。</li>
  * </ul>
  */
 public class AsyncAuditLogDispatcher implements SmartLifecycle {
@@ -56,9 +62,10 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
      */
     public static final int LIFECYCLE_PHASE = SmartLifecycle.DEFAULT_PHASE - 3072;
 
-    /** 后台线程对非敏感字符串 payload 值的最大 UTF-8 截断字节数。 */
+    /** 后台线程对字符串 payload 值的最大 UTF-8 截断字节数（无论是否开启脱敏均强制截断）。 */
     public static final int MAX_PAYLOAD_STRING_BYTES = 512;
 
+    private static final long DROP_LOG_MIN_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final Logger log = LoggerFactory.getLogger(AsyncAuditLogDispatcher.class);
     private static final String WORKER_THREAD_NAME = "seed-audit-dispatcher";
 
@@ -74,12 +81,16 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
     private final String mask;
     private final AuditMetricsRecorder metrics;
 
+    private final ReentrantReadWriteLock stateLock = new ReentrantReadWriteLock();
     private final ReentrantLock signalLock = new ReentrantLock();
     private final Condition wakeCondition = signalLock.newCondition();
     private final AtomicBoolean workerWaiting = new AtomicBoolean(false);
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean draining = new AtomicBoolean(false);
     private final Object lifecycleMonitor = new Object();
+
+    private final AtomicLong lastDropLogNanos = new AtomicLong(Long.MIN_VALUE);
+    private final AtomicInteger suppressedDropLogs = new AtomicInteger(0);
 
     private volatile Thread workerThread;
 
@@ -111,31 +122,32 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
      * 非阻塞提交旁路审计事件（可在 {@link #start()} 之前调用，待启动后由后台线程消费）。
      *
      * @param event 审计事件（不可为 {@code null}）
-     * @return {@code true} 表示成功入队；{@code false} 表示因队列满或正在停机而降级丢弃
+     * @return {@code true} 表示成功入队；{@code false} 表示因队列满或已进入停机态而降级丢弃
      */
     public boolean publish(AuditEvent event) {
         Objects.requireNonNull(event, "event must not be null");
-        if (this.draining.get()) {
-            this.metrics.recordDropped(AuditMetricsRecorder.REASON_SHUTTING_DOWN, 1);
-            logDropMetadataOnly(event, AuditMetricsRecorder.REASON_SHUTTING_DOWN);
-            return false;
-        }
-
         AuditEvent enriched = enrichContext(event);
-        if (!this.queue.offer(enriched)) {
-            this.metrics.recordDropped(AuditMetricsRecorder.REASON_QUEUE_FULL, 1);
-            logDropMetadataOnly(enriched, AuditMetricsRecorder.REASON_QUEUE_FULL);
+
+        String dropReason = null;
+        this.stateLock.readLock().lock();
+        try {
+            if (this.draining.get()) {
+                dropReason = AuditMetricsRecorder.REASON_SHUTTING_DOWN;
+            } else if (!this.queue.offer(enriched)) {
+                dropReason = AuditMetricsRecorder.REASON_QUEUE_FULL;
+            } else {
+                this.metrics.recordPublished();
+            }
+        } finally {
+            this.stateLock.readLock().unlock();
+        }
+
+        if (dropReason != null) {
+            this.metrics.recordDropped(dropReason, 1);
+            logDropMetadataRateLimited(enriched, dropReason);
             return false;
         }
 
-        // 并发 stop() 竞态兜底：若刚入队即已完成停机退出且该条仍在队列中，立即移除并按 shutting_down 统计
-        if (this.draining.get() && !this.running.get() && this.queue.remove(enriched)) {
-            this.metrics.recordDropped(AuditMetricsRecorder.REASON_SHUTTING_DOWN, 1);
-            logDropMetadataOnly(enriched, AuditMetricsRecorder.REASON_SHUTTING_DOWN);
-            return false;
-        }
-
-        this.metrics.recordPublished();
         if (this.workerWaiting.get()) {
             signalWorker();
         }
@@ -153,10 +165,15 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
             if (this.running.get()) {
                 return;
             }
-            this.draining.set(false);
+            this.stateLock.writeLock().lock();
+            try {
+                this.draining.set(false);
+            } finally {
+                this.stateLock.writeLock().unlock();
+            }
             this.running.set(true);
             Thread thread = new Thread(this::workerLoop, WORKER_THREAD_NAME);
-            thread.setDaemon(false);
+            thread.setDaemon(true);
             this.workerThread = thread;
             thread.start();
         }
@@ -164,43 +181,55 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
 
     @Override
     public void stop() {
-        Thread threadToJoin;
         synchronized (this.lifecycleMonitor) {
-            if (!this.running.get()) {
-                this.draining.set(true);
-                return;
-            }
-            this.draining.set(true);
-            signalWorkerAll();
-            threadToJoin = this.workerThread;
-        }
-
-        if (threadToJoin != null) {
-            long timeoutMillis = Math.max(1L, this.shutdownDrainTimeout.toMillis());
+            this.stateLock.writeLock().lock();
             try {
-                threadToJoin.join(timeoutMillis);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
+                this.draining.set(true);
+            } finally {
+                this.stateLock.writeLock().unlock();
             }
 
-            if (threadToJoin.isAlive()) {
-                List<AuditEvent> leftover = new ArrayList<>();
-                this.queue.drainTo(leftover);
-                int droppedCount = leftover.size();
-                if (droppedCount > 0) {
-                    this.metrics.recordDropped(AuditMetricsRecorder.REASON_SHUTDOWN_TIMEOUT, droppedCount);
+            signalWorkerAll();
+            Thread threadToJoin = this.workerThread;
+
+            if (threadToJoin != null) {
+                long timeoutMillis = Math.max(1L, this.shutdownDrainTimeout.toMillis());
+                try {
+                    threadToJoin.join(timeoutMillis);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
                 }
+
+                if (threadToJoin.isAlive()) {
+                    List<AuditEvent> leftover = new ArrayList<>();
+                    this.queue.drainTo(leftover);
+                    int droppedCount = leftover.size();
+                    if (droppedCount > 0) {
+                        this.metrics.recordDropped(AuditMetricsRecorder.REASON_SHUTDOWN_TIMEOUT, droppedCount);
+                    }
+                    log.atError()
+                            .addKeyValue("auditFallback", true)
+                            .addKeyValue("auditDropReason", AuditMetricsRecorder.REASON_SHUTDOWN_TIMEOUT)
+                            .addKeyValue("remainingCount", droppedCount)
+                            .log("Audit dispatcher shutdown drain timed out after {}ms (remainingQueued={})",
+                                    timeoutMillis, droppedCount);
+                    threadToJoin.interrupt();
+                }
+            }
+
+            // 兜底排空：覆盖 publish 先于 start() 后直接 stop() 等未启动场景的队列残留
+            List<AuditEvent> unconsumed = new ArrayList<>();
+            this.queue.drainTo(unconsumed);
+            if (!unconsumed.isEmpty()) {
+                int unconsumedCount = unconsumed.size();
+                this.metrics.recordDropped(AuditMetricsRecorder.REASON_SHUTTING_DOWN, unconsumedCount);
                 log.atError()
                         .addKeyValue("auditFallback", true)
-                        .addKeyValue("auditDropReason", AuditMetricsRecorder.REASON_SHUTDOWN_TIMEOUT)
-                        .addKeyValue("remainingCount", droppedCount)
-                        .log("Audit dispatcher shutdown drain timed out after {}ms (remainingQueued={})",
-                                timeoutMillis, droppedCount);
-                threadToJoin.interrupt();
+                        .addKeyValue("auditDropReason", AuditMetricsRecorder.REASON_SHUTTING_DOWN)
+                        .addKeyValue("droppedCount", unconsumedCount)
+                        .log("Audit dispatcher stopped with {} unconsumed queued events", unconsumedCount);
             }
-        }
 
-        synchronized (this.lifecycleMonitor) {
             this.running.set(false);
             this.workerThread = null;
         }
@@ -229,18 +258,50 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
 
     private void workerLoop() {
         List<AuditEvent> batch = new ArrayList<>(this.batchSize);
+        boolean normalExit = false;
         try {
             while (true) {
                 batch.clear();
                 AuditEvent first = awaitFirstEvent();
                 if (first == null) {
+                    normalExit = true;
                     break;
                 }
                 batch.add(first);
                 collectLingerBatch(batch);
                 flushBatch(batch);
             }
+        } catch (Error fatal) {
+            // 致命 Error 导致后台线程退出时：切入停机态阻止新事件灌入死队列，并统计当前批次与队列残留
+            this.stateLock.writeLock().lock();
+            try {
+                this.draining.set(true);
+            } finally {
+                this.stateLock.writeLock().unlock();
+            }
+            List<AuditEvent> leftover = new ArrayList<>();
+            this.queue.drainTo(leftover);
+            int totalDropped = batch.size() + leftover.size();
+            if (totalDropped > 0) {
+                this.metrics.recordDropped(AuditMetricsRecorder.REASON_SINK_ERROR, totalDropped);
+            }
+            log.atError()
+                    .addKeyValue("auditFallback", true)
+                    .addKeyValue("auditDropReason", AuditMetricsRecorder.REASON_SINK_ERROR)
+                    .addKeyValue("droppedCount", totalDropped)
+                    .addKeyValue("fatalWorkerExit", true)
+                    .setCause(fatal)
+                    .log("Audit dispatcher worker terminated by fatal Error; dropped {} events", totalDropped);
+            throw fatal;
         } finally {
+            if (!normalExit) {
+                this.stateLock.writeLock().lock();
+                try {
+                    this.draining.set(true);
+                } finally {
+                    this.stateLock.writeLock().unlock();
+                }
+            }
             this.running.set(false);
         }
     }
@@ -259,7 +320,8 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
                     return first;
                 }
                 if (this.draining.get()) {
-                    return null;
+                    // 写锁释放后才可能出现 draining=true，再次 poll 确保无遗漏
+                    return this.queue.poll();
                 }
                 try {
                     this.wakeCondition.await(this.flushIntervalNanos, TimeUnit.NANOSECONDS);
@@ -267,7 +329,6 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
                     if (this.draining.get()) {
                         return this.queue.poll();
                     }
-                    // 非停机阶段忽略意外中断，保持后台消费者存活
                 } finally {
                     this.workerWaiting.set(false);
                 }
@@ -314,8 +375,8 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
     }
 
     private void flushBatch(List<AuditEvent> rawBatch) {
-        List<AuditEvent> readyBatch = this.sanitizePayload ? sanitizeBatch(rawBatch) : rawBatch;
-        List<AuditEvent> immutableBatch = Collections.unmodifiableList(readyBatch);
+        List<AuditEvent> processedBatch = processBatchPayloads(rawBatch);
+        List<AuditEvent> immutableBatch = Collections.unmodifiableList(processedBatch);
         try {
             this.sink.writeBatch(immutableBatch);
             this.metrics.recordFlushed(immutableBatch.size());
@@ -331,40 +392,53 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
         }
     }
 
-    private List<AuditEvent> sanitizeBatch(List<AuditEvent> rawBatch) {
+    private List<AuditEvent> processBatchPayloads(List<AuditEvent> rawBatch) {
         List<AuditEvent> result = new ArrayList<>(rawBatch.size());
         for (AuditEvent event : rawBatch) {
-            result.add(sanitizeEvent(event));
+            result.add(processEventPayload(event));
         }
         return result;
     }
 
-    private AuditEvent sanitizeEvent(AuditEvent event) {
+    private AuditEvent processEventPayload(AuditEvent event) {
         Map<String, Object> rawPayload = event.payload();
         if (rawPayload.isEmpty()) {
             return event;
         }
-        Map<String, Object> sanitized = new LinkedHashMap<>(rawPayload.size());
+        Map<String, Object> processed = new LinkedHashMap<>(rawPayload.size());
+        boolean changed = false;
         for (Map.Entry<String, Object> entry : rawPayload.entrySet()) {
             String key = entry.getKey();
             Object value = entry.getValue();
             if (value == null) {
-                sanitized.put(key, null);
-            } else if (this.sensitiveKeys.contains(key.toLowerCase(Locale.ROOT))) {
-                sanitized.put(key, this.mask);
+                processed.put(key, null);
+                continue;
+            }
+            if (this.sanitizePayload && this.sensitiveKeys.contains(key.toLowerCase(Locale.ROOT))) {
+                processed.put(key, this.mask);
+                changed = true;
             } else if (value instanceof String str) {
-                String cleaned = this.sanitizer.sanitizeMessage(str);
-                byte[] utf8 = cleaned.getBytes(StandardCharsets.UTF_8);
-                if (utf8.length > MAX_PAYLOAD_STRING_BYTES) {
-                    cleaned = TextTruncators.truncateUtf8(utf8, MAX_PAYLOAD_STRING_BYTES);
+                String bounded = this.sanitizePayload
+                        ? this.sanitizer.sanitizeAndTruncateUtf8(str, MAX_PAYLOAD_STRING_BYTES)
+                        : truncateIfExceedsBytes(str, MAX_PAYLOAD_STRING_BYTES);
+                if (!bounded.equals(str)) {
+                    changed = true;
                 }
-                sanitized.put(key, cleaned);
+                processed.put(key, bounded);
             } else {
                 // 非敏感 Number / Boolean / Instant / UUID / Enum 原样保留类型
-                sanitized.put(key, value);
+                processed.put(key, value);
             }
         }
-        return event.withPayload(sanitized);
+        return changed ? event.withPayload(processed) : event;
+    }
+
+    private static String truncateIfExceedsBytes(String str, int maxBytes) {
+        if (str.length() * 3 <= maxBytes) {
+            return str;
+        }
+        byte[] utf8 = str.getBytes(StandardCharsets.UTF_8);
+        return utf8.length <= maxBytes ? str : TextTruncators.truncateUtf8(utf8, maxBytes);
     }
 
     private AuditEvent enrichContext(AuditEvent event) {
@@ -405,8 +479,22 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
         }
     }
 
-    /** 降级日志严格只输出元数据，严禁打印未脱敏的 {@code payload}。 */
-    private static void logDropMetadataOnly(AuditEvent event, String reason) {
+    /**
+     * 限频输出纯元数据降级日志（每秒最多 1 条，附带 {@code suppressedCount}），
+     * 严禁打印未脱敏的 {@code payload}，同时防止高并发满载引发日志风暴反压业务线程。
+     */
+    private void logDropMetadataRateLimited(AuditEvent event, String reason) {
+        long now = System.nanoTime();
+        long prev = this.lastDropLogNanos.get();
+        if (prev != Long.MIN_VALUE && (now - prev) < DROP_LOG_MIN_INTERVAL_NANOS) {
+            this.suppressedDropLogs.incrementAndGet();
+            return;
+        }
+        if (!this.lastDropLogNanos.compareAndSet(prev, now)) {
+            this.suppressedDropLogs.incrementAndGet();
+            return;
+        }
+        int suppressed = this.suppressedDropLogs.getAndSet(0);
         log.atError()
                 .addKeyValue("auditFallback", true)
                 .addKeyValue("auditDropReason", reason)
@@ -415,7 +503,8 @@ public class AsyncAuditLogDispatcher implements SmartLifecycle {
                 .addKeyValue("actor", event.actor() != null ? event.actor() : "")
                 .addKeyValue("resource", event.resource() != null ? event.resource() : "")
                 .addKeyValue("status", event.status() != null ? event.status() : "")
-                .log("Audit event dropped (reason={}, eventId={}, action={})",
-                        reason, event.eventId(), event.action());
+                .addKeyValue("suppressedCount", suppressed)
+                .log("Audit event dropped (reason={}, eventId={}, action={}, suppressed={})",
+                        reason, event.eventId(), event.action(), suppressed);
     }
 }

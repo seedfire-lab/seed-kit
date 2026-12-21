@@ -1,6 +1,8 @@
 package cn.seedfire.kit.logging.audit;
 
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.IntSupplier;
 
 import io.micrometer.core.instrument.Counter;
@@ -14,7 +16,7 @@ import io.micrometer.core.instrument.MeterRegistry;
  * <ul>
  *   <li>{@code seed.audit.published}（Counter）：成功入队总数；</li>
  *   <li>{@code seed.audit.flushed}（Counter）：成功下沉至 {@code AuditLogSink} 总数；</li>
- *   <li>{@code seed.audit.dropped}（Counter，Tag {@code reason}）：降级丢弃总数；</li>
+ *   <li>{@code seed.audit.dropped}（Counter，Tag {@code reason}）：降级丢弃总数（按 {@code reason} 缓存 Counter 实例）；</li>
  *   <li>{@code seed.audit.queue.size}（Gauge）：当前有界队列积压深度。</li>
  * </ul>
  */
@@ -28,6 +30,7 @@ public final class MicrometerAuditMetricsRecorder implements AuditMetricsRecorde
     private final MeterRegistry registry;
     private final Counter publishedCounter;
     private final Counter flushedCounter;
+    private final ConcurrentMap<String, Counter> droppedCounters = new ConcurrentHashMap<>();
 
     public MicrometerAuditMetricsRecorder(MeterRegistry registry) {
         this.registry = Objects.requireNonNull(registry, "registry must not be null");
@@ -55,11 +58,12 @@ public final class MicrometerAuditMetricsRecorder implements AuditMetricsRecorde
     public void recordDropped(String reason, int count) {
         if (count > 0) {
             String tag = (reason == null || reason.isBlank()) ? "unknown" : reason;
-            Counter.builder(METRIC_DROPPED)
-                    .description("Total number of dropped audit events by reason")
-                    .tag("reason", tag)
-                    .register(this.registry)
-                    .increment(count);
+            Counter counter = this.droppedCounters.computeIfAbsent(tag, key ->
+                    Counter.builder(METRIC_DROPPED)
+                            .description("Total number of dropped audit events by reason")
+                            .tag("reason", key)
+                            .register(this.registry));
+            counter.increment(count);
         }
     }
 

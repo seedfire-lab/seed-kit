@@ -52,6 +52,9 @@ public record AuditEvent(
     /** {@code payload} 允许的最大键值对条目数。 */
     public static final int MAX_PAYLOAD_ENTRIES = 64;
 
+    /** {@code payload} 单个字符串值的最大字符数（防超大字符串撑爆有界内存队列）。 */
+    public static final int MAX_PAYLOAD_STRING_CHARS = 4096;
+
     public AuditEvent {
         eventId = (eventId == null || eventId.isBlank()) ? Ulid.next() : eventId.strip();
         traceId = stripToNull(traceId);
@@ -126,30 +129,50 @@ public record AuditEvent(
                 throw new IllegalArgumentException("Duplicate payload key after trimming: " + cleanKey);
             }
             Object value = entry.getValue();
-            if (value != null && !isAllowedImmutableScalar(value)) {
-                throw new IllegalArgumentException(
-                        "payload value for key '" + cleanKey + "' must be an immutable scalar type, got: "
-                                + value.getClass().getName());
+            if (value != null) {
+                validateImmutableScalar(cleanKey, value);
             }
             copy.put(cleanKey, value);
         }
         return Collections.unmodifiableMap(copy);
     }
 
-    private static boolean isAllowedImmutableScalar(Object value) {
-        return value instanceof String
-                || value instanceof Boolean
+    private static void validateImmutableScalar(String key, Object value) {
+        if (value instanceof String str) {
+            if (str.length() > MAX_PAYLOAD_STRING_CHARS) {
+                throw new IllegalArgumentException(
+                        "payload string value for key '" + key + "' exceeds max length "
+                                + MAX_PAYLOAD_STRING_CHARS + ": " + str.length());
+            }
+            return;
+        }
+        if (value instanceof Double d) {
+            if (!Double.isFinite(d)) {
+                throw new IllegalArgumentException("payload double value for key '" + key + "' must be finite: " + d);
+            }
+            return;
+        }
+        if (value instanceof Float f) {
+            if (!Float.isFinite(f)) {
+                throw new IllegalArgumentException("payload float value for key '" + key + "' must be finite: " + f);
+            }
+            return;
+        }
+        if (value instanceof Boolean
                 || value instanceof Integer
                 || value instanceof Long
-                || value instanceof Double
-                || value instanceof Float
                 || value instanceof Short
                 || value instanceof Byte
                 || value instanceof BigInteger
                 || value instanceof BigDecimal
                 || value instanceof Instant
                 || value instanceof UUID
-                || value instanceof Enum<?>;
+                || value instanceof Enum<?>) {
+            return;
+        }
+        throw new IllegalArgumentException(
+                "payload value for key '" + key + "' must be an immutable scalar type, got: "
+                        + value.getClass().getName());
     }
 
     private static String stripToNull(String value) {

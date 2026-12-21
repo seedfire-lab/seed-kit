@@ -81,7 +81,7 @@ class AsyncAuditLogDispatcherTest {
         assertThat(dispatcher.publish(AuditEvent.builder("CONFIG_UPDATE")
                 .actor("admin")
                 .putPayload("password", "PlainSecret123")
-                .putPayload("passcode", 8848)
+                .putPayload("token", 8848)
                 .putPayload("note", "contact 13800138000 " + "x".repeat(600))
                 .putPayload("count", 42)
                 .putPayload("enabled", true)
@@ -102,7 +102,7 @@ class AsyncAuditLogDispatcherTest {
         assertThat(first.traceId()).isEqualTo("trace-audit-001");
         assertThat(first.service()).isEqualTo("seednotify-backend");
         assertThat(first.payload().get("password")).isEqualTo("***");
-        // Sensitive key even with numeric value? Wait: passcode not in default keys, test token/secret too
+        assertThat(first.payload().get("token")).isEqualTo("***");
         assertThat(first.payload().get("note").toString()).doesNotContain("13800138000");
         assertThat(first.payload().get("note").toString().getBytes(StandardCharsets.UTF_8).length)
                 .isLessThanOrEqualTo(AsyncAuditLogDispatcher.MAX_PAYLOAD_STRING_BYTES);
@@ -112,6 +112,33 @@ class AsyncAuditLogDispatcherTest {
         assertThat(first.payload().get("at")).isEqualTo(ts);
         assertThat(first.payload().get("reqId")).isEqualTo(uuid);
         assertThat(first.payload().get("outcome")).isEqualTo(AuditResult.OK);
+
+        // sanitizePayload=false disables masking but MUST still enforce 512B UTF-8 truncation
+        SeedAuditProperties noSanitizeProps = new SeedAuditProperties();
+        noSanitizeProps.setQueueCapacity(64);
+        noSanitizeProps.setBatchSize(1);
+        noSanitizeProps.setFlushInterval(Duration.ofMillis(50));
+        noSanitizeProps.setSanitizePayload(false);
+        CountDownLatch noSanitizeLatch = new CountDownLatch(1);
+        List<AuditEvent> noSanitizeEvents = new CopyOnWriteArrayList<>();
+        AsyncAuditLogDispatcher noSanitizeDispatcher = new AsyncAuditLogDispatcher(
+                batch -> {
+                    noSanitizeEvents.addAll(batch);
+                    noSanitizeLatch.countDown();
+                }, noSanitizeProps, "seedpay-backend", LogMessageSanitizer.defaults(), AuditMetricsRecorder.NOOP);
+        noSanitizeDispatcher.start();
+        try {
+            noSanitizeDispatcher.publish(AuditEvent.builder("RAW_OP")
+                    .putPayload("password", "keep-when-disabled")
+                    .putPayload("longText", "y".repeat(700))
+                    .build());
+            assertThat(noSanitizeLatch.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(noSanitizeEvents.get(0).payload().get("password")).isEqualTo("keep-when-disabled");
+            assertThat(noSanitizeEvents.get(0).payload().get("longText").toString().getBytes(StandardCharsets.UTF_8).length)
+                    .isEqualTo(AsyncAuditLogDispatcher.MAX_PAYLOAD_STRING_BYTES);
+        } finally {
+            noSanitizeDispatcher.stop();
+        }
 
         // Linger test: publish 2 (< batchSize=3), must flush together in 1 batch within flushInterval
         CountDownLatch lingerLatch = new CountDownLatch(1);
@@ -206,12 +233,12 @@ class AsyncAuditLogDispatcherTest {
             assertThat(registry.counter(MicrometerAuditMetricsRecorder.METRIC_DROPPED, "reason", "queue_full").count())
                     .isEqualTo(dropped);
 
-            // Assert queue_full ERROR fallback log contains metadata but NEVER leaks raw payload secret
+            // Assert queue_full ERROR fallback log is rate-limited (1 log within 1s window) and NEVER leaks payload
             List<ILoggingEvent> queueFullLogs = appender.list.stream()
                     .filter(e -> e.getLevel() == Level.ERROR
                             && e.getFormattedMessage().contains("queue_full"))
                     .toList();
-            assertThat(queueFullLogs).isNotEmpty();
+            assertThat(queueFullLogs).hasSize(1);
             for (ILoggingEvent logEvent : queueFullLogs) {
                 assertThat(logEvent.getFormattedMessage()).doesNotContain(rawSecretMarker);
                 assertThat(logEvent.getKeyValuePairs())
@@ -269,39 +296,90 @@ class AsyncAuditLogDispatcherTest {
             for (int i = 0; i < 10; i++) {
                 stuckDispatcher.publish(AuditEvent.builder("LEFTOVER_" + i).build());
             }
-            stuckDispatcher.stop();
+            // Concurrent double stop() must be idempotent and NOT double-report shutdown_timeout
+            ExecutorService stopPool = Executors.newFixedThreadPool(2);
+            CountDownLatch stopReady = new CountDownLatch(2);
+            var f1 = stopPool.submit(() -> {
+                stopReady.countDown();
+                stuckDispatcher.stop();
+            });
+            var f2 = stopPool.submit(() -> {
+                stopReady.countDown();
+                stuckDispatcher.stop();
+            });
+            assertThat(stopReady.await(2, TimeUnit.SECONDS)).isTrue();
+            f1.get(3, TimeUnit.SECONDS);
+            f2.get(3, TimeUnit.SECONDS);
+            stopPool.shutdownNow();
             assertThat(timeoutRegistry.counter(MicrometerAuditMetricsRecorder.METRIC_DROPPED,
                     "reason", "shutdown_timeout").count()).isEqualTo(10.0);
         } finally {
             releaseStuck.countDown();
         }
 
-        // 3. Concurrent publish + stop stress test: zero deadlocks and exact conservation of counts
+        // 2b. stop() called BEFORE start() drains buffered events and counts them as shutting_down
+        SimpleMeterRegistry preStartRegistry = new SimpleMeterRegistry();
+        AsyncAuditLogDispatcher preStartDispatcher = new AsyncAuditLogDispatcher(
+                batch -> {}, timeoutProps, "seedfin-backend", LogMessageSanitizer.defaults(),
+                new MicrometerAuditMetricsRecorder(preStartRegistry));
+        assertThat(preStartDispatcher.publish(AuditEvent.builder("PRE_1").build())).isTrue();
+        assertThat(preStartDispatcher.publish(AuditEvent.builder("PRE_2").build())).isTrue();
+        preStartDispatcher.stop();
+        assertThat(preStartDispatcher.queueSize()).isZero();
+        assertThat(preStartRegistry.counter(MicrometerAuditMetricsRecorder.METRIC_DROPPED,
+                "reason", "shutting_down").count()).isEqualTo(2.0);
+
+        // 2c. Fatal Error in sink marks dispatcher draining and accounts dropped events
+        CountDownLatch fatalSinkEntered = new CountDownLatch(1);
+        SimpleMeterRegistry fatalRegistry = new SimpleMeterRegistry();
+        AsyncAuditLogDispatcher fatalDispatcher = new AsyncAuditLogDispatcher(
+                batch -> {
+                    fatalSinkEntered.countDown();
+                    throw new AssertionError("Simulated fatal JVM Error");
+                }, timeoutProps, "seedfin-backend", LogMessageSanitizer.defaults(),
+                new MicrometerAuditMetricsRecorder(fatalRegistry));
+        fatalDispatcher.start();
+        fatalDispatcher.publish(AuditEvent.builder("FATAL_1").build());
+        fatalDispatcher.publish(AuditEvent.builder("FATAL_2").build());
+        assertThat(fatalSinkEntered.await(2, TimeUnit.SECONDS)).isTrue();
+        // Wait briefly for worker thread to exit after fatal error
+        long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (fatalDispatcher.isRunning() && System.nanoTime() < waitDeadline) {
+            Thread.sleep(10);
+        }
+        assertThat(fatalDispatcher.isRunning()).isFalse();
+        assertThat(fatalDispatcher.publish(AuditEvent.builder("AFTER_FATAL").build())).isFalse();
+        assertThat(fatalRegistry.counter(MicrometerAuditMetricsRecorder.METRIC_DROPPED,
+                "reason", "sink_error").count()).isGreaterThanOrEqualTo(1.0);
+
+        // 3. Deterministic concurrent publish + mid-flight stop stress test: wait for active consumption before stop()
         SeedAuditProperties stressProps = new SeedAuditProperties();
         stressProps.setQueueCapacity(512);
-        stressProps.setBatchSize(32);
+        stressProps.setBatchSize(16);
         stressProps.setFlushInterval(Duration.ofMillis(50));
         stressProps.setShutdownDrainTimeout(Duration.ofSeconds(3));
 
         AtomicInteger flushedCount = new AtomicInteger(0);
+        CountDownLatch activeConsumptionLatch = new CountDownLatch(1);
         SimpleMeterRegistry stressRegistry = new SimpleMeterRegistry();
         AsyncAuditLogDispatcher stressDispatcher = new AsyncAuditLogDispatcher(
-                batch -> flushedCount.addAndGet(batch.size()),
+                batch -> {
+                    flushedCount.addAndGet(batch.size());
+                    activeConsumptionLatch.countDown();
+                },
                 stressProps, "seedpay-backend", LogMessageSanitizer.defaults(),
                 new MicrometerAuditMetricsRecorder(stressRegistry));
         stressDispatcher.start();
 
         int threads = 4;
-        int perThread = 100;
+        int perThread = 150;
         AtomicInteger accepted = new AtomicInteger(0);
         AtomicInteger rejected = new AtomicInteger(0);
         ExecutorService pool = Executors.newFixedThreadPool(threads);
-        CountDownLatch started = new CountDownLatch(threads);
         CountDownLatch done = new CountDownLatch(threads);
         for (int t = 0; t < threads; t++) {
             final int workerId = t;
             pool.submit(() -> {
-                started.countDown();
                 try {
                     for (int i = 0; i < perThread; i++) {
                         boolean ok = stressDispatcher.publish(AuditEvent.builder("STRESS_" + workerId + "_" + i).build());
@@ -310,22 +388,28 @@ class AsyncAuditLogDispatcherTest {
                         } else {
                             rejected.incrementAndGet();
                         }
+                        if (i % 10 == 0) {
+                            Thread.yield();
+                        }
                     }
                 } finally {
                     done.countDown();
                 }
             });
         }
-        assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+        // Wait until worker has actually flushed at least one batch mid-flight before triggering stop()
+        assertThat(activeConsumptionLatch.await(2, TimeUnit.SECONDS)).isTrue();
         stressDispatcher.stop();
         assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
         pool.shutdownNow();
 
         double totalDropped = stressRegistry.find(MicrometerAuditMetricsRecorder.METRIC_DROPPED).counters()
                 .stream().mapToDouble(c -> c.count()).sum();
+        assertThat(accepted.get()).isGreaterThan(0);
         assertThat(accepted.get() + rejected.get()).isEqualTo(threads * perThread);
         assertThat(flushedCount.get()).isEqualTo(accepted.get());
         assertThat((int) totalDropped).isEqualTo(rejected.get());
+        assertThat(stressDispatcher.queueSize()).isZero();
     }
 
     @Test

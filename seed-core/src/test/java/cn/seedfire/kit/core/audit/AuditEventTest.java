@@ -93,6 +93,7 @@ class AuditEventTest {
         AuditEvent sanitized = enriched.withPayload(Map.of("ip", "127.0.0.***"));
         assertThat(sanitized.traceId()).isEqualTo("trace-001");
         assertThat(sanitized.payload()).containsEntry("ip", "127.0.0.***");
+        assertThat(sanitized.withPayload(null).payload()).isEmpty();
     }
 
     @Test
@@ -114,6 +115,23 @@ class AuditEventTest {
         assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("atomic", new AtomicInteger(1)).build())
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("date", new Date()).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("nanD", Double.NaN).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("infD", Double.POSITIVE_INFINITY).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("nanF", Float.NaN).build())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AuditEvent.builder("OP").putPayload("infF", Float.NEGATIVE_INFINITY).build())
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Single string length boundary: 4096 allowed, 4097 rejected
+        assertThat(AuditEvent.builder("OP")
+                .putPayload("okStr", "a".repeat(AuditEvent.MAX_PAYLOAD_STRING_CHARS))
+                .build().payload().get("okStr")).isEqualTo("a".repeat(AuditEvent.MAX_PAYLOAD_STRING_CHARS));
+        assertThatThrownBy(() -> AuditEvent.builder("OP")
+                .putPayload("tooLong", "a".repeat(AuditEvent.MAX_PAYLOAD_STRING_CHARS + 1))
+                .build())
                 .isInstanceOf(IllegalArgumentException.class);
 
         // Blank key and duplicate trimmed key rejected
