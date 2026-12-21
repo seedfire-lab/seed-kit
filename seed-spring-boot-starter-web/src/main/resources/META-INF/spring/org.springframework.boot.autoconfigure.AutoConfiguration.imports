@@ -1,1 +1,3 @@
 cn.seedfire.kit.web.trace.SeedWebTraceAutoConfiguration
+cn.seedfire.kit.web.response.SeedWebResponseAutoConfiguration
+cn.seedfire.kit.web.exception.SeedWebExceptionAutoConfiguration
