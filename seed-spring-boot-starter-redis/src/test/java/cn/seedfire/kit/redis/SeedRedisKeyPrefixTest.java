@@ -77,6 +77,8 @@ class SeedRedisKeyPrefixTest {
         assertThatThrownBy(() -> prefix.key("lock", "has space")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> prefix.key("lock", "line\nbreak")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> prefix.key("lock", "ctrl\u0000char")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> prefix.key("lock", "c1\u0085ctrl")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> prefix.key("lock", "nbsp\u00A0space")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> prefix.key("lock", "glob*")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> prefix.key("lock", "glob?")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> prefix.key("lock", "glob[a]")).isInstanceOf(IllegalArgumentException.class);

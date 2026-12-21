@@ -71,6 +71,18 @@ class SeedRedisAutoConfigurationTest {
     }
 
     @Test
+    void failsFastWhenKeyPrefixIsBlank() {
+        this.runner
+                .withBean(StringRedisTemplate.class, () -> mock(StringRedisTemplate.class))
+                .withPropertyValues("seed.redis.key-prefix=   ")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class);
+                });
+    }
+
+    @Test
     void failsFastWhenKeyPrefixIsInvalid() {
         this.runner
                 .withBean(StringRedisTemplate.class, () -> mock(StringRedisTemplate.class))

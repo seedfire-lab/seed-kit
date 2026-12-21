@@ -85,9 +85,10 @@ class SeedIdempotencyStoreTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void enforcesUtf8ByteLimitForResultPayload() {
-        // 21845 CJK chars = 65535 UTF-8 bytes (allowed); 21846 CJK chars = 65538 UTF-8 bytes (rejected)
-        String withinLimit = "火".repeat(21_845);
+        // 21845 CJK chars + 1 ASCII char = exact 65536 UTF-8 bytes (allowed); 21846 CJK chars = 65538 UTF-8 bytes (rejected)
+        String exactLimit = "火".repeat(21_845) + "a";
         String overLimit = "火".repeat(21_846);
 
         assertThatThrownBy(() -> this.store.complete("order", "k1", "tok1", overLimit, Duration.ofMinutes(5)))
@@ -96,7 +97,19 @@ class SeedIdempotencyStoreTest {
         verifyNoInteractions(this.redisTemplate);
 
         when(this.redisTemplate.execute(any(RedisScript.class), anyList(), any(), any(), any())).thenReturn(1L);
-        assertThat(this.store.complete("order", "k1", "tok1", withinLimit, Duration.ofMinutes(5))).isTrue();
+        assertThat(this.store.complete("order", "k1", "tok1", exactLimit, Duration.ofMinutes(5))).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void throwsOnUnexpectedLuaStatusAndPropagatesRenewFalse() {
+        when(this.redisTemplate.execute(any(RedisScript.class), anyList(), any(), any()))
+                .thenReturn(List.of("UNKNOWN", ""))
+                .thenReturn(0L);
+
+        assertThatThrownBy(() -> this.store.tryStart("order", "k1", Duration.ofSeconds(10)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(this.store.renew("order", "k1", "tok1", Duration.ofSeconds(10))).isFalse();
     }
 
     @Test

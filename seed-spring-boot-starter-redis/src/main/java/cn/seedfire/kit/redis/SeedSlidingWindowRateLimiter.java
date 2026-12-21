@@ -18,7 +18,8 @@ import cn.seedfire.kit.core.id.Ulid;
  *   <li>适用于中低频、高精确度的治理场景（登录防爆破、短信/邮件频控、告警静默与风暴窗口、管理接口限流），
  *       {@code bucket} 允许含 {@code :} 天然兼容 IPv6 地址；数万 QPS 级边缘流量限流由 {@code SeedGate} 令牌桶承担；</li>
  *   <li>采用 Redis 服务端 {@code TIME}，彻底消除多节点集群时钟漂移；</li>
- *   <li>支持 {@code permits > 1} 的精确 {@code remaining} 与 {@code retryAfter} 计算；严格 fail-closed，Redis 异常原样透出 {@code DataAccessException}。</li>
+ *   <li>支持 {@code permits > 1} 的精确 {@code remaining} 与 {@code retryAfter} 计算；严格 fail-closed，Redis 异常原样透出 {@code DataAccessException}；</li>
+ *   <li>同一 {@code bucket} 的 {@code limit} 与 {@code window} 必须保持稳定；若需多档限流策略（如分钟级与小时级双窗口），应使用不同 {@code bucket} 标识（如 {@code login:1m:<ip>} 与 {@code login:1h:<ip>}）。</li>
  * </ul>
  */
 public class SeedSlidingWindowRateLimiter {

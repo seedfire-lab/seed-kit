@@ -76,11 +76,15 @@ public class SeedReplayStore {
     /**
      * 撤销指定 JWT {@code jti}（Key：{@code <prefix>revoked:jwt:<tokenId>}）；{@code ttl <= 0} 时跳过写入。
      *
+     * <p>若传入 {@code (0, 1ms)} 之间的亚毫秒正时长，将向上取整为 {@code 1ms} 以避免 Redis {@code PX 0} 报错。
+     *
      * @param tokenId JWT 唯一标识 {@code jti}
      * @param ttl     保留时长（须 {@code >=} 令牌剩余有效期，正值上限 {@code 30d}）
      */
     public void revokeToken(String tokenId, Duration ttl) {
-        Objects.requireNonNull(ttl, "ttl must not be null");
+        if (ttl == null) {
+            throw new IllegalArgumentException("ttl must not be null");
+        }
         String fullKey = this.keyPrefix.key("revoked", "jwt", tokenId);
         if (ttl.isZero() || ttl.isNegative()) {
             return;
@@ -89,7 +93,8 @@ public class SeedReplayStore {
             throw new IllegalArgumentException(
                     "revocation ttl must not exceed " + MAX_REVOCATION_TTL + ": " + ttl);
         }
-        this.redisTemplate.opsForValue().set(fullKey, "1", ttl);
+        Duration effectiveTtl = (ttl.toMillis() == 0L) ? Duration.ofMillis(1) : ttl;
+        this.redisTemplate.opsForValue().set(fullKey, "1", effectiveTtl);
     }
 
     /** 基于默认 UTC 时钟按 {@link AuthPrincipal#expireAt()} 自动计算剩余 TTL 并撤销令牌。 */
@@ -100,11 +105,16 @@ public class SeedReplayStore {
     /**
      * 按 {@link AuthPrincipal#expireAt()} 自动计算剩余有效期并撤销令牌（严防算错 TTL 或反写已过期令牌）。
      *
-     * @throws IllegalArgumentException {@code principal.tokenId()} 或 {@code principal.expireAt()} 为 {@code null} 时抛出
+     * @throws IllegalArgumentException {@code principal} / {@code clock} / {@code principal.tokenId()} /
+     *                                  {@code principal.expireAt()} 为 {@code null}，或令牌剩余有效期超过 {@code 30d} 时抛出
      */
     public void revokeToken(AuthPrincipal principal, Clock clock) {
-        Objects.requireNonNull(principal, "principal must not be null");
-        Objects.requireNonNull(clock, "clock must not be null");
+        if (principal == null) {
+            throw new IllegalArgumentException("principal must not be null");
+        }
+        if (clock == null) {
+            throw new IllegalArgumentException("clock must not be null");
+        }
         if (principal.tokenId() == null || principal.expireAt() == null) {
             throw new IllegalArgumentException("AuthPrincipal must have non-null tokenId and expireAt to be revoked");
         }
@@ -112,8 +122,12 @@ public class SeedReplayStore {
         if (remaining.isZero() || remaining.isNegative()) {
             return;
         }
+        if (remaining.compareTo(MAX_REVOCATION_TTL) > 0) {
+            throw new IllegalArgumentException(
+                    "token remaining lifetime exceeds " + MAX_REVOCATION_TTL + " revocation max: " + remaining);
+        }
         Duration ttlWithBuffer = remaining.plus(DEFAULT_REVOCATION_BUFFER);
-        if (remaining.compareTo(MAX_REVOCATION_TTL) <= 0 && ttlWithBuffer.compareTo(MAX_REVOCATION_TTL) > 0) {
+        if (ttlWithBuffer.compareTo(MAX_REVOCATION_TTL) > 0) {
             ttlWithBuffer = MAX_REVOCATION_TTL;
         }
         revokeToken(principal.tokenId(), ttlWithBuffer);

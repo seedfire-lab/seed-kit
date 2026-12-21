@@ -140,6 +140,9 @@ public class SeedIdempotencyStore {
 
     /**
      * 原子续租处理中状态（适配偶发耗时的外部支付/开票下游调用）。
+     *
+     * @return {@code true} 续租成功；{@code false} 表示 {@code processingTtl} 已过期、记录已完成/已释放或所有权已丢失，
+     *         调用方应立即中止后续敏感操作并记录告警
      */
     public boolean renew(String scope, String idempotencyKey, String ownerToken, Duration processingTtl) {
         requireNonBlankToken(ownerToken);

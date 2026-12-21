@@ -71,10 +71,20 @@ class SeedReplayStoreTest {
     }
 
     @Test
+    void revokeTokenRoundsSubMillisecondPositiveTtlUpToOneMillisecond() {
+        this.store.revokeToken("jti-subms", Duration.ofNanos(500_000));
+        verify(this.valueOps).set("seednotify:revoked:jwt:jti-subms", "1", Duration.ofMillis(1));
+    }
+
+    @Test
     void revokeTokenRejectsExcessiveTtlAndInvalidTokenIdEvenWhenNonPositive() {
+        assertThatThrownBy(() -> this.store.revokeToken("jti-001", null))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> this.store.revokeToken("jti-001", Duration.ofDays(31)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> this.store.revokeToken("bad token", Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> this.store.revokeToken((String) null, Duration.ofMinutes(1)))
                 .isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(this.valueOps);
     }
@@ -112,24 +122,36 @@ class SeedReplayStoreTest {
     }
 
     @Test
-    void revokePrincipalRejectsNullTokenIdOrNullExpireAtToPreventSilentFakeRevocation() {
+    void revokePrincipalRejectsNullArgumentsNullFieldsOrOver30dRemaining() {
         Instant now = Instant.parse("2026-12-21T12:00:00Z");
         Clock fixedClock = Clock.fixed(now, ZoneOffset.UTC);
 
         AuthPrincipal noTokenId = new AuthPrincipal("u1", "alice", "ADMIN", "JWT", null, now, now.plusSeconds(60));
         AuthPrincipal noExpireAt = new AuthPrincipal("u1", "alice", "ADMIN", "JWT", "jti-1", now, null);
+        AuthPrincipal overMax = new AuthPrincipal("u1", "alice", "ADMIN", "JWT", "jti-31d", now, now.plus(Duration.ofDays(31)));
 
+        assertThatThrownBy(() -> this.store.revokeToken((AuthPrincipal) null, fixedClock))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("principal");
+        assertThatThrownBy(() -> this.store.revokeToken(noTokenId, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("clock");
         assertThatThrownBy(() -> this.store.revokeToken(noTokenId, fixedClock))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("tokenId");
         assertThatThrownBy(() -> this.store.revokeToken(noExpireAt, fixedClock))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("expireAt");
+        assertThatThrownBy(() -> this.store.revokeToken(overMax, fixedClock))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("remaining lifetime");
         verifyNoInteractions(this.valueOps);
     }
 
     @Test
     void isTokenRevokedChecksKeyAndFailsClosedOnRedisError() {
+        assertThatThrownBy(() -> this.store.isTokenRevoked(null))
+                .isInstanceOf(IllegalArgumentException.class);
         when(this.redisTemplate.hasKey("seednotify:revoked:jwt:jti-1")).thenReturn(Boolean.TRUE);
         when(this.redisTemplate.hasKey("seednotify:revoked:jwt:jti-2")).thenReturn(Boolean.FALSE);
         when(this.redisTemplate.hasKey("seednotify:revoked:jwt:jti-err"))

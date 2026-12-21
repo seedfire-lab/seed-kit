@@ -25,6 +25,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+@SuppressWarnings("unchecked")
 class SeedDistributedLockTest {
 
     private StringRedisTemplate redisTemplate;
@@ -74,12 +75,28 @@ class SeedDistributedLockTest {
     }
 
     @Test
-    void tryLockFailClosedPropagatesDataAccessException() {
+    void tryLockUnlockAndRenewFailClosedPropagatingDataAccessException() {
         when(this.valueOps.setIfAbsent(anyString(), anyString(), any(Duration.class)))
                 .thenThrow(new QueryTimeoutException("redis timeout"));
 
         assertThatThrownBy(() -> this.lock.tryLock("job-1", Duration.ofSeconds(5)))
                 .isInstanceOf(QueryTimeoutException.class);
+
+        when(this.valueOps.setIfAbsent(eq("seedpay:lock:job-2"), anyString(), eq(Duration.ofMillis(100))))
+                .thenReturn(Boolean.TRUE);
+        SeedDistributedLock.LockHandle handle =
+                this.lock.tryLock("job-2", Duration.ofMillis(100), Duration.ofSeconds(60)).orElseThrow();
+
+        when(this.redisTemplate.execute(any(RedisScript.class), anyList(), any(), any()))
+                .thenThrow(new QueryTimeoutException("renew down"));
+        assertThatThrownBy(() -> this.lock.renew(handle, Duration.ofSeconds(5)))
+                .isInstanceOf(QueryTimeoutException.class);
+
+        when(this.redisTemplate.execute(any(RedisScript.class), anyList(), any()))
+                .thenThrow(new QueryTimeoutException("unlock down"));
+        assertThatThrownBy(() -> this.lock.unlock(handle))
+                .isInstanceOf(QueryTimeoutException.class);
+        assertThat(handle.isReleased()).isFalse();
     }
 
     @Test

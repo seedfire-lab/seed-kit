@@ -99,7 +99,7 @@ public final class SeedRedisKeyPrefix {
         }
         for (int i = 0; i < segment.length(); i++) {
             char c = segment.charAt(i);
-            if (c <= 0x1F || c == 0x7F || Character.isWhitespace(c)
+            if (Character.isISOControl(c) || Character.isSpaceChar(c) || Character.isWhitespace(c)
                     || c == '*' || c == '?' || c == '[' || c == ']') {
                 throw new IllegalArgumentException(
                         "Redis key segment[" + index + "] contains illegal character: " + segment);

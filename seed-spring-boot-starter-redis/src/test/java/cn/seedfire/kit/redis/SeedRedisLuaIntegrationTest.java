@@ -147,6 +147,8 @@ class SeedRedisLuaIntegrationTest {
         assertThat(this.replayStore.tryAcquireNonce("seedgate", "nonce-001")).isTrue();
         assertThat(this.replayStore.tryAcquireNonce("seedgate", "nonce-001")).isFalse();
         assertThat(this.replayStore.tryAcquireNonce("seedops", "nonce-001")).isTrue();
+        Long nonceTtlSeconds = redisTemplate.getExpire(this.keyPrefix.key("nonce", "seedgate", "nonce-001"), TimeUnit.SECONDS);
+        assertThat(nonceTtlSeconds).isNotNull().isBetween(600L, 660L);
 
         Instant now = Instant.now();
         AuthPrincipal principal = new AuthPrincipal(
@@ -155,6 +157,11 @@ class SeedRedisLuaIntegrationTest {
         assertThat(this.replayStore.isTokenRevoked("jti-live-001")).isFalse();
         this.replayStore.revokeToken(principal);
         assertThat(this.replayStore.isTokenRevoked("jti-live-001")).isTrue();
+        Long revokedTtlSeconds = redisTemplate.getExpire(this.keyPrefix.key("revoked", "jwt", "jti-live-001"), TimeUnit.SECONDS);
+        assertThat(revokedTtlSeconds).isNotNull().isBetween(55L, 66L);
+
+        // Sub-millisecond positive TTL must succeed without Redis PX 0 error
+        this.replayStore.revokeToken("jti-subms-001", Duration.ofNanos(500_000));
     }
 
     @Test
@@ -181,6 +188,8 @@ class SeedRedisLuaIntegrationTest {
                 this.idempotencyStore.tryStart("pay-order", "req-001", Duration.ofSeconds(10));
         assertThat(replay.status()).isEqualTo(SeedIdempotencyStore.IdempotencyStatus.COMPLETED);
         assertThat(replay.cachedPayload()).isEqualTo("{\"orderNo\":\"P2026\"}");
+        // Once completed, renew must return false
+        assertThat(this.idempotencyStore.renew("pay-order", "req-001", first.ownerToken(), Duration.ofSeconds(10))).isFalse();
 
         // 2. Release on retryable failure allows re-acquiring
         SeedIdempotencyStore.IdempotencyResult retryable =
@@ -199,6 +208,45 @@ class SeedRedisLuaIntegrationTest {
                 this.idempotencyStore.tryStart("pay-order", "req-002", Duration.ofSeconds(10));
         assertThat(emptyReplay.status()).isEqualTo(SeedIdempotencyStore.IdempotencyStatus.COMPLETED);
         assertThat(emptyReplay.cachedPayload()).isEmpty();
+    }
+
+    @Test
+    void idempotencyStoreConcurrentAtomicityUnderRealRedis() throws Exception {
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        AtomicInteger acquiredCount = new AtomicInteger();
+        AtomicInteger inProgressCount = new AtomicInteger();
+        try {
+            for (int i = 0; i < threads; i++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await(5, TimeUnit.SECONDS);
+                        SeedIdempotencyStore.IdempotencyResult res =
+                                this.idempotencyStore.tryStart("pay-order", "concurrent-key", Duration.ofSeconds(10));
+                        if (res.status() == SeedIdempotencyStore.IdempotencyStatus.ACQUIRED) {
+                            acquiredCount.incrementAndGet();
+                        } else if (res.status() == SeedIdempotencyStore.IdempotencyStatus.IN_PROGRESS) {
+                            inProgressCount.incrementAndGet();
+                        }
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(acquiredCount.get()).isEqualTo(1);
+            assertThat(inProgressCount.get()).isEqualTo(threads - 1);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -232,9 +280,55 @@ class SeedRedisLuaIntegrationTest {
         assertThat(d4.remaining()).isEqualTo(0);
 
         // After 1s window expires, quota is automatically recovered
-        Thread.sleep(1_150L);
+        SeedSlidingWindowRateLimiter.RateLimitDecision rejectedBeforeExpiry =
+                this.rateLimiter.tryAcquire(bucket, 5, Duration.ofSeconds(1), 1);
+        assertThat(rejectedBeforeExpiry.allowed()).isFalse();
+        assertThat(rejectedBeforeExpiry.remaining()).isEqualTo(0);
+        assertThat(rejectedBeforeExpiry.retryAfter()).isGreaterThan(Duration.ZERO);
+
+        Thread.sleep(rejectedBeforeExpiry.retryAfter().toMillis() + 50L);
         SeedSlidingWindowRateLimiter.RateLimitDecision d5 = this.rateLimiter.tryAcquire(bucket, 5, Duration.ofSeconds(1), 1);
         assertThat(d5.allowed()).isTrue();
         assertThat(d5.remaining()).isEqualTo(4);
+    }
+
+    @Test
+    void slidingWindowRateLimiterConcurrentAtomicityUnderRealRedis() throws Exception {
+        int threads = 10;
+        long limit = 5L;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        AtomicInteger allowedCount = new AtomicInteger();
+        AtomicInteger rejectedCount = new AtomicInteger();
+        try {
+            for (int i = 0; i < threads; i++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await(5, TimeUnit.SECONDS);
+                        SeedSlidingWindowRateLimiter.RateLimitDecision decision =
+                                this.rateLimiter.tryAcquire("concurrent:2001:db8::9", limit, Duration.ofSeconds(5), 1);
+                        if (decision.allowed()) {
+                            allowedCount.incrementAndGet();
+                        } else {
+                            rejectedCount.incrementAndGet();
+                        }
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(allowedCount.get()).isEqualTo(5);
+            assertThat(rejectedCount.get()).isEqualTo(5);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }
