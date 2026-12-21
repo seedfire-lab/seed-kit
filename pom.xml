@@ -46,7 +46,7 @@
 
     <properties>
         <!-- 全局唯一版本号入口（配合 flatten-maven-plugin 自动展开，发布时也可通过 -Drevision=x.y.z 覆盖） -->
-        <revision>0.3.0-SNAPSHOT</revision>
+        <revision>0.3.0</revision>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>

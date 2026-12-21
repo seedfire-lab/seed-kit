@@ -32,7 +32,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.3.0-SNAPSHOT</version>
+            <version>0.3.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -94,7 +94,7 @@ seed:
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `code` | `String` | 语义化状态码，成功固定为 `"OK"`，失败为 `CommonErrorCodes` 或业务码 |
-| `message` | `String` | 面向调用方的提示文案，`ApiResponse.ok(...)` 默认为 `"OK"` |
+| `message` | `String` | 面向调用方的提示文案，`ApiResponse.ok(...)` 默认为 `"OK"`，需自定义成功提示时使用 `ApiResponse.okWithMessage(...)` |
 | `data` | `T` / `null` | 成功载荷或 4xx 轻量错误明细（无数据时为 `null`） |
 | `traceId` | `String` / `null` | 链路追踪 ID；由 `SeedResponseBodyAdvice` 从 MDC 自动回填，无上下文时为 `null`（不伪造孤立 ULID） |
 | `timestamp` | `Instant` | ISO-8601 UTC 时间戳，缺失时自动补齐 |
