@@ -87,11 +87,15 @@ class SeedIdempotencyStoreTest {
     @Test
     @SuppressWarnings("unchecked")
     void enforcesUtf8ByteLimitForResultPayload() {
-        // 21845 CJK chars + 1 ASCII char = exact 65536 UTF-8 bytes (allowed); 21846 CJK chars = 65538 UTF-8 bytes (rejected)
+        // Exact 65536 bytes (allowed) vs 65537 ASCII bytes & 65538 multi-byte CJK bytes (rejected)
         String exactLimit = "火".repeat(21_845) + "a";
-        String overLimit = "火".repeat(21_846);
+        String overByOneAscii = "a".repeat(65_537);
+        String overByMultiByte = "火".repeat(21_846);
 
-        assertThatThrownBy(() -> this.store.complete("order", "k1", "tok1", overLimit, Duration.ofMinutes(5)))
+        assertThatThrownBy(() -> this.store.complete("order", "k1", "tok1", overByOneAscii, Duration.ofMinutes(5)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("65536");
+        assertThatThrownBy(() -> this.store.complete("order", "k1", "tok1", overByMultiByte, Duration.ofMinutes(5)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("65536");
         verifyNoInteractions(this.redisTemplate);

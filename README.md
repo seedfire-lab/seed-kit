@@ -6,7 +6,7 @@
 
 - **JDK 17 编译基线**：以 `--release 17` 编译，无缝兼容 JDK 17 / 21 / 25 运行时。
 - **纯 JDK 零依赖内核**：`seed-core` 通过 `maven-enforcer-plugin` 强制禁止引入任何非 `test` 第三方依赖。
-- **纯净 BOM 与物理隔离**：`seed-bom` 仅托管 `cn.seedfire:seed-*` 自身模块，零第三方 BOM 污染；`seed-spring-boot-starter-webflux` 在构建期强制禁止传递引入 Servlet / Spring MVC 依赖。
+- **纯净 BOM 与物理隔离**：`seed-bom` 仅托管 `cn.seedfire:seed-*` 自身模块，零第三方 BOM 污染；`seed-spring-boot-starter-webflux` 与 `seed-spring-boot-starter-redis` 在构建期强制禁止传递引入 Servlet / Spring MVC 依赖。
 - **Spring Boot 4.2 基线**：Starter 模块面向 Spring Boot 4.2+ 构建，复用原生 `StructuredLogFormatter`、`JsonWriter` 与 Micrometer Context Propagation，无额外 JSON / AOP 依赖。
 - **开源协议**：Apache License 2.0。
 
@@ -16,10 +16,10 @@
 | :--- | :--- | :--- | :--- |
 | `seed-bom` | `cn.seedfire:seed-bom` | 依赖版本清单（BOM，零第三方污染） | 已就绪 |
 | `seed-core` | `cn.seedfire:seed-core` | 纯 JDK 17 零依赖核心工具 | 已就绪 |
-| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断与异步/定时任务 MDC 透传（`v0.5.0` 将补齐有界异步审计） | 已就绪 |
+| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断、异步/定时任务 MDC 透传与有界异步审计基座 | 已就绪 |
 | `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 补齐、兜底异常处理、HS256 JWT / Cookie 与双向 AK/SK 签名 | 已就绪 |
 | `seed-spring-boot-starter-webflux` | `cn.seedfire:seed-spring-boot-starter-webflux` | WebFlux `X-Trace-Id`、Micrometer 跨线程 MDC 传播与 `WebClient` 出口透传 | 已就绪 |
-| `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | Redis 命名空间前缀隔离、分布式锁、幂等/Nonce 防重放与滑动窗口频控（`v0.5.0`） | 规划中 |
+| `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | 无状态 Redis 命名空间前缀隔离、分布式锁、防重放/JWT 撤销、三态业务幂等与 Lua 滑动窗口频控 | 已就绪 |
 
 ## 快速开始
 
@@ -31,7 +31,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.4.0</version>
+            <version>0.5.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -55,6 +55,12 @@
     <dependency>
         <groupId>cn.seedfire</groupId>
         <artifactId>seed-spring-boot-starter-web</artifactId>
+    </dependency>
+
+    <!-- 可选：无状态 Redis 治理基线（强制命名空间前缀 + 锁/幂等/防重放/限流） -->
+    <dependency>
+        <groupId>cn.seedfire</groupId>
+        <artifactId>seed-spring-boot-starter-redis</artifactId>
     </dependency>
 </dependencies>
 ```
@@ -161,8 +167,56 @@ RestClient notifyClient = RestClient.builder()
         .build();
 ```
 
+### 有界异步审计基座（`seed-core` + `seed-spring-boot-starter-logging`，`v0.5.0`）
+
+- **纯契约与自动装配解耦**：业务层只依赖 `seed-core` 的 `AuditEvent`（不可变标量 `payload` 上限 64 项、单值上限 4096 码元、拒绝 `NaN`/`Infinity` 与可变集合）并实现一个 `AuditLogSink` Bean；`SeedAuditAutoConfiguration` 检测到 `AuditLogSink` 后自动装配 `AsyncAuditLogDispatcher`，无 `AuditLogSink` 时零侵入、零后台线程。
+- **零阻塞与停机排空**：业务线程仅补齐 MDC `traceId`/`service` 并入有界队列；后台守护线程执行有界 linger 攒批与 `payload` 敏感键掩码 + 512B 截断（保留非 `String` 标量类型）；满载/停机仅按限频输出纯元数据降级 `ERROR` 日志（严禁打印未脱敏 `payload`）；`SmartLifecycle` 相位为 `DEFAULT_PHASE - 3072`，确保在 Spring Boot 4.2 Web 容器排空后完成审计刷盘；存在 Micrometer 时自动上报 `seed_audit_events_published_total` / `flushed` / `dropped` 指标。
+- **可选配置项**（`application.yml`）：
+
+```yaml
+seed:
+  logging:
+    audit:
+      enabled: true                # 仅当容器存在 AuditLogSink Bean 时激活
+      queue-capacity: 4096         # [64, 65536]
+      batch-size: 100              # [1, 1000] 且须 <= queue-capacity
+      flush-interval: 500ms        # [50ms, 60s] 有界 linger 攒批窗口
+      shutdown-drain-timeout: 5s   # [100ms, 60s] 优雅停机排空超时
+      sanitize-payload: true       # 关闭脱敏时仍保留 512B 截断防写爆
+```
+
+### 无状态 Redis 治理基线（`seed-spring-boot-starter-redis`，`v0.5.0`）
+
+- **强制命名空间前缀**：当容器存在 `StringRedisTemplate` 且 `seed.redis.enabled=true` 时，必须显式配置合法的 `seed.redis.key-prefix`（启动期 fail-fast；无 `StringRedisTemplate` 的 `@WebMvcTest` 等切片测试自动优雅退让）。`SeedRedisKeyPrefix.key(...)` 非末段严禁 `:` 防命名空间碰撞，末段允许 `:` 天然兼容 IPv6（如 `login:2001:db8::1`）与复合业务键。
+
+```yaml
+seed:
+  redis:
+    enabled: true
+    key-prefix: "seednotify:"      # 必填，匹配 ^[a-z0-9][a-z0-9_-]{1,31}:?$
+```
+
+- **四件套组件与一致性边界**（均采用单 Key 原子操作/Lua，天然兼容 Redis Cluster，严格 **fail-closed** 透出 Spring `DataAccessException`）：
+  - **`SeedDistributedLock`**：`SET NX PX` + ULID `ownerToken` 原子解锁/续租、`System.nanoTime()` 单调时钟等待重试（`[0, 60s]`）、`LockHandle` 幂等 `close()`；`executeWithLock`/`runWithLock` 仅用于短任务，涉钱终态防重仍须由 PostgreSQL 唯一约束兜底。
+  - **`SeedReplayStore`**：默认 11 分钟安全 TTL 的开放 API Nonce 原子去重（`tryAcquireNonce`）与 JWT `jti` 撤销（`revokeToken(AuthPrincipal)` 拒绝空 `tokenId`/`expireAt`、不反写已过期令牌、亚毫秒正 TTL 向上取整 `1ms`）。
+  - **`SeedIdempotencyStore`**：单 Key 三态幂等状态机（`ACQUIRED` / `IN_PROGRESS` / `COMPLETED`），提供 `tryStart` / `renew` / `complete`（UTF-8 载荷上限 64KB，`null` 归一 `""`） / `release`；涉钱终态仍以数据库唯一约束为真相源。
+  - **`SeedSlidingWindowRateLimiter`**：基于 Redis 服务端 `TIME` + `ZSET` 的原子滑动窗口限流，支持 `permits > 1` 的精确 `remaining` 与 `retryAfter` 计算及 `reset`。
+
+```java
+// 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500
+@Override
+protected boolean tryAcquireNonce(String appKey, String nonce) {
+    try {
+        return replayStore.tryAcquireNonce(appKey, nonce);
+    } catch (DataAccessException ex) {
+        throw new SeedApiException(503, CommonErrorCodes.SERVICE_UNAVAILABLE, "Replay store unavailable");
+    }
+}
+```
+
 ### 当前已包含能力（`seed-core`）
 
+- **`AuditEvent` / `AuditLogSink`**（`cn.seedfire.kit.core.audit.*`）：纯 JDK 零依赖不可变审计事件契约（标量 `payload` 防并发污染与超限拦截）与批量下沉 SPI。
 - **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码及 HTTP 语义业务异常基类（含 `payloadTooLarge` 与自定义码 `unauthorized`）。
 - **`AuthPrincipal` / `AuthSources`**（`cn.seedfire.kit.core.auth.*`）：星火生态统一无状态认证身份记录（`subjectId`/`username`/`role`/`authSource`），预留 `SEED_AUTH` OIDC 扩展位。
 - **`Money`**（`cn.seedfire.kit.core.money.Money`）：面向支付与财务的不可变金额值对象（`long minorUnits` + ISO-4217 2 位小数），严禁 `double`、异币种比较抛异常、确定性 `BigInteger` 最大余数分摊 `allocate` / `allocateEqually`（完整支持负金额退款/冲销）。
@@ -189,5 +243,10 @@ RestClient notifyClient = RestClient.builder()
 ## 本地构建
 
 ```bash
+# 离线全模块构建与单测验收（不依赖外部 Redis）
 mvn clean verify
+
+# 附带真实 Redis 8 Lua 端到端集成测试（CI 已自动挂载 redis:8-alpine）
+SEED_TEST_REDIS_HOST=127.0.0.1 SEED_TEST_REDIS_PORT=6379 \
+  mvn -pl seed-spring-boot-starter-redis test -Dtest=SeedRedisLuaIntegrationTest
 ```

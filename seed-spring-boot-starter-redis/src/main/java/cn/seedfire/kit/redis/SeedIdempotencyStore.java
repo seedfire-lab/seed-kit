@@ -22,6 +22,8 @@ import cn.seedfire.kit.core.id.Ulid;
  *   <li><b>非涉钱终态真相源</b>：Redis 幂等存储仅作高频并发挡板与短期正缓存，主从切换/重启丢 Key 时不提供强一致保障，
  *       涉钱业务（支付单/退款单/核销）终态防重仍须以 PostgreSQL 唯一约束与幂等表为准；</li>
  *   <li><b>严格 Fail-Closed</b>：Redis 异常原样向上透出 {@code DataAccessException}；</li>
+ *   <li><b>{@link #renew} 返回 {@code false} 处置契约</b>：表示 {@code processingTtl} 已过期、记录已完成/已释放或所有权已丢失，
+ *       调用方应立即中止后续敏感操作并记录告警；</li>
  *   <li><b>{@link #complete} 返回 {@code false} 处置契约</b>：表示 {@code processingTtl} 已过期或状态被覆盖，
  *       调用方应记录 {@code WARN}/告警日志，<b>绝不因此回滚已经提交成功的数据库或下游资金事务</b>。</li>
  * </ul>

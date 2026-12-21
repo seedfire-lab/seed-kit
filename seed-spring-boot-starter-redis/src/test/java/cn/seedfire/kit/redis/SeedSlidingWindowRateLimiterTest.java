@@ -56,6 +56,33 @@ class SeedSlidingWindowRateLimiterTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void handlesFullQuotaAcquireZeroRemainingRejectAndUnexpectedLuaResults() {
+        List<String> keyList = Collections.singletonList("seednotify:rl:burst");
+        when(this.redisTemplate.execute(any(RedisScript.class), eq(keyList), eq("10000"), eq("5"), eq("5"), any()))
+                .thenReturn(List.of("1", "0", "0"), List.of(0L, 0L, 500L));
+
+        SeedSlidingWindowRateLimiter.RateLimitDecision full =
+                this.limiter.tryAcquire("burst", 5, Duration.ofSeconds(10), 5);
+        assertThat(full.allowed()).isTrue();
+        assertThat(full.remaining()).isEqualTo(0);
+        assertThat(full.retryAfter()).isEqualTo(Duration.ZERO);
+
+        SeedSlidingWindowRateLimiter.RateLimitDecision exhausted =
+                this.limiter.tryAcquire("burst", 5, Duration.ofSeconds(10), 5);
+        assertThat(exhausted.allowed()).isFalse();
+        assertThat(exhausted.remaining()).isEqualTo(0);
+        assertThat(exhausted.retryAfter()).isEqualTo(Duration.ofMillis(500));
+
+        when(this.redisTemplate.execute(any(RedisScript.class), eq(keyList), eq("10000"), eq("5"), eq("1"), any()))
+                .thenReturn(List.of(1L), List.of(new Object(), 0L, 0L));
+        assertThatThrownBy(() -> this.limiter.tryAcquire("burst", 5, Duration.ofSeconds(10)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> this.limiter.tryAcquire("burst", 5, Duration.ofSeconds(10)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void resetDeletesNamespacedBucketKey() {
         this.limiter.reset("login:2001:db8::1");
         verify(this.redisTemplate).delete("seednotify:rl:login:2001:db8::1");

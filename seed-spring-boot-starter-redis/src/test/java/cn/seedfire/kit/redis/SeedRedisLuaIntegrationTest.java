@@ -139,6 +139,7 @@ class SeedRedisLuaIntegrationTest {
             assertThat(winners.get()).isEqualTo(1);
         } finally {
             pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 
@@ -226,8 +227,9 @@ class SeedRedisLuaIntegrationTest {
                     try {
                         start.await(5, TimeUnit.SECONDS);
                         SeedIdempotencyStore.IdempotencyResult res =
-                                this.idempotencyStore.tryStart("pay-order", "concurrent-key", Duration.ofSeconds(10));
+                                this.idempotencyStore.tryStart("pay-order", "concurrent-key", Duration.ofSeconds(30));
                         if (res.status() == SeedIdempotencyStore.IdempotencyStatus.ACQUIRED) {
+                            assertThat(res.ownerToken()).isNotBlank();
                             acquiredCount.incrementAndGet();
                         } else if (res.status() == SeedIdempotencyStore.IdempotencyStatus.IN_PROGRESS) {
                             inProgressCount.incrementAndGet();
@@ -246,13 +248,14 @@ class SeedRedisLuaIntegrationTest {
             assertThat(inProgressCount.get()).isEqualTo(threads - 1);
         } finally {
             pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 
     @Test
     void slidingWindowRateLimiterLuaEndToEndIncludingPermitsAndIpv6() throws Exception {
         String bucket = "login:2001:db8::1";
-        Duration window = Duration.ofSeconds(2);
+        Duration window = Duration.ofSeconds(1);
 
         // Acquire 3 of 5
         SeedSlidingWindowRateLimiter.RateLimitDecision d1 = this.rateLimiter.tryAcquire(bucket, 5, window, 3);
@@ -268,6 +271,12 @@ class SeedRedisLuaIntegrationTest {
         assertThat(d2.remaining()).isEqualTo(2);
         assertThat(d2.retryAfter()).isGreaterThan(Duration.ZERO).isLessThanOrEqualTo(window);
 
+        // Waiting retryAfter (+50ms scheduler jitter margin) allows the permits=3 request to succeed
+        Thread.sleep(d2.retryAfter().toMillis() + 50L);
+        SeedSlidingWindowRateLimiter.RateLimitDecision dAfterWait = this.rateLimiter.tryAcquire(bucket, 5, window, 3);
+        assertThat(dAfterWait.allowed()).isTrue();
+        assertThat(dAfterWait.remaining()).isEqualTo(2);
+
         // Acquire the remaining 2 -> allowed, remaining == 0
         SeedSlidingWindowRateLimiter.RateLimitDecision d3 = this.rateLimiter.tryAcquire(bucket, 5, window, 2);
         assertThat(d3.allowed()).isTrue();
@@ -278,18 +287,6 @@ class SeedRedisLuaIntegrationTest {
         SeedSlidingWindowRateLimiter.RateLimitDecision d4 = this.rateLimiter.tryAcquire(bucket, 5, Duration.ofSeconds(1), 5);
         assertThat(d4.allowed()).isTrue();
         assertThat(d4.remaining()).isEqualTo(0);
-
-        // After 1s window expires, quota is automatically recovered
-        SeedSlidingWindowRateLimiter.RateLimitDecision rejectedBeforeExpiry =
-                this.rateLimiter.tryAcquire(bucket, 5, Duration.ofSeconds(1), 1);
-        assertThat(rejectedBeforeExpiry.allowed()).isFalse();
-        assertThat(rejectedBeforeExpiry.remaining()).isEqualTo(0);
-        assertThat(rejectedBeforeExpiry.retryAfter()).isGreaterThan(Duration.ZERO);
-
-        Thread.sleep(rejectedBeforeExpiry.retryAfter().toMillis() + 50L);
-        SeedSlidingWindowRateLimiter.RateLimitDecision d5 = this.rateLimiter.tryAcquire(bucket, 5, Duration.ofSeconds(1), 1);
-        assertThat(d5.allowed()).isTrue();
-        assertThat(d5.remaining()).isEqualTo(4);
     }
 
     @Test
@@ -309,7 +306,7 @@ class SeedRedisLuaIntegrationTest {
                     try {
                         start.await(5, TimeUnit.SECONDS);
                         SeedSlidingWindowRateLimiter.RateLimitDecision decision =
-                                this.rateLimiter.tryAcquire("concurrent:2001:db8::9", limit, Duration.ofSeconds(5), 1);
+                                this.rateLimiter.tryAcquire("concurrent:2001:db8::9", limit, Duration.ofSeconds(15), 1);
                         if (decision.allowed()) {
                             allowedCount.incrementAndGet();
                         } else {
@@ -329,6 +326,7 @@ class SeedRedisLuaIntegrationTest {
             assertThat(rejectedCount.get()).isEqualTo(5);
         } finally {
             pool.shutdownNow();
+            pool.awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 }
