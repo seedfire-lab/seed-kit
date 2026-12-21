@@ -141,6 +141,11 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
         }
 
         @Override
+        public int available() {
+            return this.delegate.available();
+        }
+
+        @Override
         public int read() {
             return this.delegate.read();
         }

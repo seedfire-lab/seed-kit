@@ -53,17 +53,28 @@ class SessionCookieSupportTest {
         assertThat(expired.getPath()).isEqualTo("/console");
         assertThat(expired.getMaxAge()).isEqualTo(Duration.ZERO);
         assertThat(expired.isHttpOnly()).isTrue();
+        assertThat(expired.isSecure()).isTrue();
+        assertThat(expired.getSameSite()).isEqualTo("Strict");
 
-        // SameSite=None requires secure=true
+        // Blank SameSite defaults to Lax; SameSite=None requires secure=true
+        assertThat(new SessionCookieSupport.CookieSpec("SID", false, "  ", "/").sameSite()).isEqualTo("Lax");
         assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("SID", false, "None", "/"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(new SessionCookieSupport.CookieSpec("SID", true, "none", "/").sameSite()).isEqualTo("None");
         assertThat(SessionCookieSupport.CookieSpec.lax("SID", false, "").sameSite()).isEqualTo("Lax");
 
-        // Illegal cookie name or SameSite rejected
+        // Illegal/blank cookie name, SameSite, or cookie value rejected
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("   ", false, "Lax", "/"))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("BAD NAME", false, "Lax", "/"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("SID", false, "Unknown", "/"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SessionCookieSupport.buildSessionCookie(spec, "abc;HttpOnly=false", 60))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SessionCookieSupport.buildSessionCookie(spec, "abc\r\nSet-Cookie: evil=1", 60))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SessionCookieSupport.buildSessionCookie(spec, "has space", 60))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

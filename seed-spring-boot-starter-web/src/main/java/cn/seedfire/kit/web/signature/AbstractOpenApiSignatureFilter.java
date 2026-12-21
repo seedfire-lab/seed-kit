@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -41,12 +43,14 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>强烈建议通过 {@code FilterRegistrationBean} 显式限定生效路径（如 {@code addUrlPatterns("/open/*")}）并设置
  *       {@code setOrder(DEFAULT_FILTER_ORDER)}（{@code Ordered.HIGHEST_PRECEDENCE + 20}，严格晚于 {@code TraceIdFilter} 的 {@code +10}），
- *       同时可通过构造参数传入 {@code pathPrefixes} 做路径段前缀二次兜底，<b>严禁裸标 {@code @Component} 误拦全站接口</b>；</li>
- *   <li>默认取未解码的 {@code request.getRequestURI()}（可通过 {@link #resolveRawPath(HttpServletRequest)} 覆写）
- *       与 {@code request.getQueryString()}，并强制校验全量请求体 SHA-256（拒绝客户端单方面声明 {@code UNSIGNED-PAYLOAD}）；</li>
+ *       同时可通过构造参数传入 {@code pathPrefixes} 对容器归一化路径（逐段剥离 {@code ;matrix} 路径参数并折叠 {@code //} 与 {@code ..}）做二次兜底，
+ *       <b>主防护仍须依靠 {@code FilterRegistrationBean} URL Pattern，严禁裸标 {@code @Component} 误拦全站接口</b>；</li>
+ *   <li>默认取未解码的 {@code request.getRequestURI()}（可通过 {@link #resolveRawPath(HttpServletRequest)} 覆写以在反向代理前缀重写场景还原客户端外部签名路径，
+ *       该钩子仅作用于签名串构造，不改变容器路由过滤范围）与 {@code request.getQueryString()}，并强制校验全量请求体 SHA-256（拒绝客户端单方面声明 {@code UNSIGNED-PAYLOAD}）；</li>
  *   <li><b>防缓存污染顺序</b>：严格在 HMAC 签名校验通过后才调用 {@link #tryAcquireNonce(String, String)} 记录防重放 Nonce；</li>
  *   <li>子类回调（{@link #resolveCredential(String)} / {@link #tryAcquireNonce(String, String)}）允许抛出 {@link SeedApiException}
- *       以精准区分 401/403/503 语义；Filter 层错误统一序列化为 UTF-8 JSON 的标准 5 字段 {@link ApiResponse}。</li>
+ *       以精准区分 401/403/503 语义；Filter 层错误统一序列化为 UTF-8 JSON 的标准 5 字段 {@link ApiResponse}，
+ *       {@code X-Trace-Id} 响应头由前置 {@code TraceIdFilter}（遵循 {@code seed.web.trace.write-response-header} 配置）统一负责写入。</li>
  * </ul>
  *
  * @param <P> 认证通过后挂载到请求上下文的主体类型
@@ -166,12 +170,12 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         if (this.pathPrefixes.isEmpty()) {
             return false;
         }
-        String uri = request.getRequestURI();
-        if (uri == null || uri.isEmpty()) {
+        String normalizedPath = normalizeContainerPath(request.getRequestURI());
+        if (normalizedPath == null) {
             return true;
         }
         for (String prefix : this.pathPrefixes) {
-            if ("/".equals(prefix) || uri.equals(prefix) || uri.startsWith(prefix + "/")) {
+            if ("/".equals(prefix) || normalizedPath.equals(prefix) || normalizedPath.startsWith(prefix + "/")) {
                 return false;
             }
         }
@@ -306,9 +310,15 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         List<String> normalized = new ArrayList<>(prefixes.size());
         for (String raw : prefixes) {
             if (raw == null || raw.isBlank()) {
-                continue;
+                throw new IllegalArgumentException("pathPrefixes must not contain null or blank entries");
             }
             String p = raw.strip();
+            for (int i = 0; i < p.length(); i++) {
+                char c = p.charAt(i);
+                if (c <= 0x1F || c == 0x7F || c == '*' || c == '?' || c == ';' || Character.isWhitespace(c)) {
+                    throw new IllegalArgumentException("pathPrefix contains illegal characters: " + raw);
+                }
+            }
             if (!p.startsWith("/")) {
                 p = "/" + p;
             }
@@ -318,5 +328,48 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
             normalized.add(p);
         }
         return Collections.unmodifiableList(normalized);
+    }
+
+    /**
+     * 对容器原始 URI 执行段级安全归一化（剥离 {@code ;jsessionid} 等矩阵参数、合并 {@code //} 与折叠 {@code .}/{@code ..}），
+     * 防止攻击者通过 {@code /open;x=1/ping} 或 {@code /api/../open/ping} 绕过 {@link #shouldNotFilter} 前缀检查。
+     */
+    private static String normalizeContainerPath(String rawUri) {
+        if (rawUri == null || rawUri.isEmpty()) {
+            return null;
+        }
+        Deque<String> stack = new ArrayDeque<>();
+        int start = 0;
+        int len = rawUri.length();
+        while (start <= len) {
+            int slash = rawUri.indexOf('/', start);
+            int end = (slash < 0) ? len : slash;
+            if (end > start) {
+                String seg = rawUri.substring(start, end);
+                int semi = seg.indexOf(';');
+                if (semi >= 0) {
+                    seg = seg.substring(0, semi);
+                }
+                if ("..".equals(seg)) {
+                    if (!stack.isEmpty()) {
+                        stack.removeLast();
+                    }
+                } else if (!seg.isEmpty() && !".".equals(seg)) {
+                    stack.addLast(seg);
+                }
+            }
+            if (slash < 0) {
+                break;
+            }
+            start = slash + 1;
+        }
+        if (stack.isEmpty()) {
+            return "/";
+        }
+        StringBuilder sb = new StringBuilder(rawUri.length());
+        for (String seg : stack) {
+            sb.append('/').append(seg);
+        }
+        return sb.toString();
     }
 }

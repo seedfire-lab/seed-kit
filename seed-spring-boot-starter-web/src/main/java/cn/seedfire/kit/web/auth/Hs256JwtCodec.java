@@ -5,6 +5,7 @@ import java.security.InvalidKeyException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -41,6 +42,9 @@ public final class Hs256JwtCodec {
 
     /** 最小 HMAC-SHA256 密钥字节长度（256-bit）。 */
     public static final int MIN_SECRET_BYTES = 32;
+
+    /** 允许验签的最大 JWT 字符串长度（8 KB，防超长恶意 Header 消耗 Base64/JSON 解析资源）。 */
+    public static final int MAX_TOKEN_LENGTH = 8192;
 
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final String JWT_ALG_HS256 = "HS256";
@@ -115,7 +119,16 @@ public final class Hs256JwtCodec {
 
         long ttlSeconds = ttl.toSeconds();
         long issuedAtSeconds = this.clock.instant().getEpochSecond();
-        long expireAtSeconds = Math.addExact(issuedAtSeconds, ttlSeconds);
+        long expireAtSeconds;
+        Instant issuedAt;
+        Instant expireAt;
+        try {
+            expireAtSeconds = Math.addExact(issuedAtSeconds, ttlSeconds);
+            issuedAt = Instant.ofEpochSecond(issuedAtSeconds);
+            expireAt = Instant.ofEpochSecond(expireAtSeconds);
+        } catch (ArithmeticException | DateTimeException ex) {
+            throw new IllegalArgumentException("ttl exceeds supported Instant range: " + ttl, ex);
+        }
         String tokenId = Ulid.next();
 
         Map<String, Object> header = new LinkedHashMap<>(2);
@@ -145,8 +158,8 @@ public final class Hs256JwtCodec {
                 principal.role(),
                 principal.authSource(),
                 tokenId,
-                Instant.ofEpochSecond(issuedAtSeconds),
-                Instant.ofEpochSecond(expireAtSeconds)
+                issuedAt,
+                expireAt
         );
         return new IssuedToken(signingInput + "." + encodedSignature, issuedPrincipal, ttlSeconds);
     }
@@ -167,6 +180,9 @@ public final class Hs256JwtCodec {
     public AuthPrincipal verify(String token, Predicate<String> revokedChecker) {
         if (token == null || token.isBlank()) {
             throw SeedApiException.unauthorized("Missing or empty JWT token");
+        }
+        if (token.length() > MAX_TOKEN_LENGTH) {
+            throw SeedApiException.unauthorized("JWT token exceeds maximum allowed length");
         }
         String[] parts = token.split("\\.", -1);
         if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
@@ -244,7 +260,7 @@ public final class Hs256JwtCodec {
             return new AuthPrincipal(sub, uname, role, src, jti, issuedAt, Instant.ofEpochSecond(expSeconds));
         } catch (SeedApiException ex) {
             throw ex;
-        } catch (IllegalArgumentException | JacksonException ex) {
+        } catch (IllegalArgumentException | DateTimeException | JacksonException ex) {
             throw SeedApiException.unauthorized("Invalid JWT token");
         }
     }

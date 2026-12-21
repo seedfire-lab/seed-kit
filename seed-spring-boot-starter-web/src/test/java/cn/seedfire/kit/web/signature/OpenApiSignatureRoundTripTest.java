@@ -187,6 +187,23 @@ class OpenApiSignatureRoundTripTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string("public"));
 
+        // Matrix parameter & path traversal attempts MUST NOT bypass /open prefix protection
+        mockMvc.perform(get("/open;jsessionid=xyz/ping"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/../open/ping"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(URI.create("http://localhost//open/ping")))
+                .andExpect(status().isUnauthorized());
+
+        // Unknown appKey -> 401
+        mockMvc.perform(get("/open/ping")
+                        .header(SeedSignatureHeaders.DEFAULT_APP_KEY_HEADER, "ak_unknown_999")
+                        .header(SeedSignatureHeaders.DEFAULT_TIMESTAMP_HEADER, "1700000000")
+                        .header(SeedSignatureHeaders.DEFAULT_NONCE_HEADER, "nonce_1234567890abcd")
+                        .header(SeedSignatureHeaders.DEFAULT_SIGNATURE_HEADER, "0".repeat(64)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(CommonErrorCodes.UNAUTHORIZED));
+
         // 1. Missing headers -> 401 with 5-field ApiResponse + traceId
         MvcResult missingRes = mockMvc.perform(get("/open/ping").header(TraceIds.HEADER_TRACE_ID, "trace-missing"))
                 .andExpect(status().isUnauthorized())
@@ -288,7 +305,7 @@ class OpenApiSignatureRoundTripTest {
                 .andExpect(jsonPath("$.code").value(CommonErrorCodes.INTERNAL_ERROR))
                 .andExpect(jsonPath("$.message").value("Internal server error"));
 
-        // 4. Oversized body (> 256 bytes) -> 413 PAYLOAD_TOO_LARGE
+        // 4. Oversized body (> 256 bytes) -> 413 PAYLOAD_TOO_LARGE (both declared Content-Length and chunked -1)
         byte[] hugeBody = "x".repeat(300).getBytes(StandardCharsets.UTF_8);
         mockMvc.perform(post("/open/ping")
                         .header(TraceIds.HEADER_TRACE_ID, "trace-413")
@@ -301,6 +318,122 @@ class OpenApiSignatureRoundTripTest {
                 .andExpect(status().isContentTooLarge())
                 .andExpect(jsonPath("$.code").value(CommonErrorCodes.PAYLOAD_TOO_LARGE))
                 .andExpect(jsonPath("$.traceId").value("trace-413"));
+
+        mockMvc.perform(post("/open/ping")
+                        .with(req -> {
+                            req.setContent(hugeBody);
+                            return req;
+                        })
+                        .header(TraceIds.HEADER_TRACE_ID, "trace-413-fast")
+                        .header("Content-Length", "999999")
+                        .header(SeedSignatureHeaders.DEFAULT_APP_KEY_HEADER, APP_KEY)
+                        .header(SeedSignatureHeaders.DEFAULT_TIMESTAMP_HEADER, ts)
+                        .header(SeedSignatureHeaders.DEFAULT_NONCE_HEADER, "nonce_1234567890abcd")
+                        .header(SeedSignatureHeaders.DEFAULT_SIGNATURE_HEADER, "0".repeat(64)))
+                .andExpect(status().isContentTooLarge())
+                .andExpect(jsonPath("$.code").value(CommonErrorCodes.PAYLOAD_TOO_LARGE))
+                .andExpect(jsonPath("$.traceId").value("trace-413-fast"));
+
+        // 5. onAuthenticated throwing RuntimeException -> 500 INTERNAL_ERROR
+        String nonceAuthErr = "nonce_on_auth_fail_123";
+        String canonicalAuthErr = cn.seedfire.kit.core.crypto.CanonicalRequestSigner.INSTANCE.canonicalRequest(
+                "GET", "/open/ping", null, ts, nonceAuthErr,
+                cn.seedfire.kit.core.crypto.CanonicalRequestSigner.EMPTY_BODY_SHA256);
+        String sigAuthErr = cn.seedfire.kit.core.crypto.CanonicalRequestSigner.INSTANCE.sign(SECRET_KEY, canonicalAuthErr);
+        mockMvc.perform(get("/open/ping")
+                        .header("X-Trigger-OnAuth-Error", "true")
+                        .header(SeedSignatureHeaders.DEFAULT_APP_KEY_HEADER, APP_KEY)
+                        .header(SeedSignatureHeaders.DEFAULT_TIMESTAMP_HEADER, ts)
+                        .header(SeedSignatureHeaders.DEFAULT_NONCE_HEADER, nonceAuthErr)
+                        .header(SeedSignatureHeaders.DEFAULT_SIGNATURE_HEADER, sigAuthErr))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(CommonErrorCodes.INTERNAL_ERROR));
+    }
+
+    @Test
+    void supportsResolveRawPathOverrideCustomHeadersDynamicSecretRotationAndValidatesPrefixes() throws Exception {
+        // 1. Invalid pathPrefixes fail-fast at construction (never silently fall back to intercepting whole site)
+        assertThat(AbstractOpenApiSignatureFilter.DEFAULT_FILTER_ORDER).isEqualTo(Ordered.HIGHEST_PRECEDENCE + 20);
+        assertThatThrownBy(() -> new TestSignatureFilter(usedNonces, nonceAcquireCalls, 256, List.of("  "), FIXED_CLOCK))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TestSignatureFilter(usedNonces, nonceAcquireCalls, 256, List.of("/open/*"), FIXED_CLOCK))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TestSignatureFilter(usedNonces, nonceAcquireCalls, 256, List.of("/open;x"), FIXED_CLOCK))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 2. Empty pathPrefixes intercepts all requests (delegating scoping to FilterRegistrationBean)
+        MockMvc unscopedMvc = MockMvcBuilders.standaloneSetup(new OpenApiDemoController())
+                .addFilters(new TestSignatureFilter(usedNonces, nonceAcquireCalls, 256, List.of(), FIXED_CLOCK))
+                .build();
+        unscopedMvc.perform(get("/api/health")).andExpect(status().isUnauthorized());
+
+        // 3. Proxy prefix rewrite via resolveRawPath + custom SeedSignatureHeaders + dynamic secret rotation
+        SeedSignatureHeaders customHeaders = new SeedSignatureHeaders("X-App", "X-Ts", "X-Nonce", "X-Sig");
+        AtomicReference<SecretValue> currentSecret = new AtomicReference<>(SecretValue.of("secret-v1-value-123456"));
+        AbstractOpenApiSignatureFilter<String> proxyFilter = new AbstractOpenApiSignatureFilter<>(
+                customHeaders, Duration.ofSeconds(300), 1024, List.of("/open"), JSON, FIXED_CLOCK) {
+            @Override
+            protected Optional<VerifiedCredential<String>> resolveCredential(String appKey) {
+                return APP_KEY.equals(appKey)
+                        ? Optional.of(new VerifiedCredential<>(currentSecret.get(), appKey, "app:proxy"))
+                        : Optional.empty();
+            }
+
+            @Override
+            protected boolean tryAcquireNonce(String nonceScope, String nonce) {
+                return usedNonces.add("proxy:" + nonceScope + ":" + nonce);
+            }
+
+            @Override
+            protected void onAuthenticated(HttpServletRequest request, String principal) {
+                request.setAttribute("openApiPrincipal", principal);
+            }
+
+            @Override
+            protected String resolveRawPath(HttpServletRequest request) {
+                return "/notify" + super.resolveRawPath(request);
+            }
+        };
+        MockMvc proxyMvc = MockMvcBuilders.standaloneSetup(new OpenApiDemoController())
+                .addFilters(proxyFilter)
+                .build();
+
+        AtomicReference<HttpHeaders> captured = new AtomicReference<>();
+        RestClient dynamicClient = RestClient.builder()
+                .requestInterceptor(new SeedSignatureClientHttpRequestInterceptor(
+                        APP_KEY, currentSecret::get, customHeaders, FIXED_CLOCK))
+                .requestFactory((uri, method) -> new MockClientHttpRequest(method, uri) {
+                    @Override
+                    protected ClientHttpResponse executeInternal() {
+                        captured.set(HttpHeaders.copyOf(getHeaders()));
+                        return new MockClientHttpResponse("ok".getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+                    }
+                })
+                .build();
+
+        // Rotate secret mid-flight; client signs external path /notify/open/ping while backend receives /open/ping
+        currentSecret.set(SecretValue.of("secret-v2-rotated-987654"));
+        dynamicClient.get().uri(URI.create("http://seedfire.cn/notify/open/ping")).retrieve().body(String.class);
+
+        HttpHeaders signed = captured.get();
+        proxyMvc.perform(get("/open/ping")
+                        .header("X-App", signed.getFirst("X-App"))
+                        .header("X-Ts", signed.getFirst("X-Ts"))
+                        .header("X-Nonce", signed.getFirst("X-Nonce"))
+                        .header("X-Sig", signed.getFirst("X-Sig")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value("pong"));
+
+        // 4. Interceptor constructor & empty supplier validation
+        assertThatThrownBy(() -> new SeedSignatureClientHttpRequestInterceptor("  ", SECRET_KEY))
+                .isInstanceOf(IllegalArgumentException.class);
+        RestClient brokenClient = RestClient.builder()
+                .requestInterceptor(new SeedSignatureClientHttpRequestInterceptor(
+                        APP_KEY, () -> SecretValue.of(""), SeedSignatureHeaders.DEFAULTS, FIXED_CLOCK))
+                .requestFactory((uri, method) -> new MockClientHttpRequest(method, uri))
+                .build();
+        assertThatThrownBy(() -> brokenClient.get().uri("http://localhost/open/ping").retrieve().body(String.class))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -316,9 +449,12 @@ class OpenApiSignatureRoundTripTest {
         assertThat(wrapped.getReader().readLine()).isEqualTo("你好SeedKit");
 
         ServletInputStream in = wrapped.getInputStream();
+        byte[] expectedBytes = "你好SeedKit".getBytes(StandardCharsets.UTF_8);
         assertThat(in.isReady()).isTrue();
         assertThat(in.isFinished()).isFalse();
-        assertThat(in.readAllBytes()).isEqualTo("你好SeedKit".getBytes(StandardCharsets.UTF_8));
+        assertThat(in.available()).isEqualTo(expectedBytes.length);
+        assertThat(in.readAllBytes()).isEqualTo(expectedBytes);
+        assertThat(in.available()).isZero();
         assertThat(in.isFinished()).isTrue();
 
         // 2. Fast reject when declared Content-Length exceeds maxBodyBytes
@@ -386,6 +522,9 @@ class OpenApiSignatureRoundTripTest {
 
         @Override
         protected void onAuthenticated(HttpServletRequest request, String principal) {
+            if ("true".equals(request.getHeader("X-Trigger-OnAuth-Error"))) {
+                throw new IllegalStateException("onAuthenticated boom");
+            }
             request.setAttribute("openApiPrincipal", principal);
         }
     }

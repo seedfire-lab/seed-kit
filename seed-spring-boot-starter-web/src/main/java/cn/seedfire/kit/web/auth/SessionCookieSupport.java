@@ -24,6 +24,9 @@ public final class SessionCookieSupport {
 
     private static final Pattern COOKIE_NAME_PATTERN = Pattern.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$");
 
+    /** RFC 6265 cookie-octet 字符集（拒绝控制字符、空白、分号、逗号、双引号与反斜杠，天然兼容标准 JWT）。 */
+    private static final Pattern COOKIE_VALUE_PATTERN = Pattern.compile("^[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]*$");
+
     private SessionCookieSupport() {
     }
 
@@ -59,10 +62,18 @@ public final class SessionCookieSupport {
         }
     }
 
-    /** 构造带有效期的 {@code HttpOnly} 会话 Cookie。 */
+    /**
+     * 构造带有效期的 {@code HttpOnly} 会话 Cookie。
+     *
+     * <p>对 {@code value} 强制校验 RFC 6265 {@code cookie-octet} 字符集（拒绝 {@code ;}、{@code \r}、{@code \n}、空白及控制字符），
+     * 防止非 JWT 外部输入引发 {@code Set-Cookie} 响应拆分注入。
+     */
     public static ResponseCookie buildSessionCookie(CookieSpec spec, String value, long maxAgeSeconds) {
         Objects.requireNonNull(spec, "spec must not be null");
         Objects.requireNonNull(value, "value must not be null");
+        if (!COOKIE_VALUE_PATTERN.matcher(value).matches()) {
+            throw new IllegalArgumentException("cookie value contains illegal RFC 6265 characters");
+        }
         if (maxAgeSeconds < 0) {
             throw new IllegalArgumentException("maxAgeSeconds must not be negative: " + maxAgeSeconds);
         }
