@@ -18,9 +18,15 @@ class SeedApiExceptionTest {
         assertThat(val.isServerError()).isFalse();
 
         assertThat(SeedApiException.unauthorized("no token").httpStatus()).isEqualTo(401);
+        SeedApiException customUnauth = SeedApiException.unauthorized("TOKEN_EXPIRED", "expired");
+        assertThat(customUnauth.httpStatus()).isEqualTo(401);
+        assertThat(customUnauth.errorCode()).isEqualTo("TOKEN_EXPIRED");
         assertThat(SeedApiException.forbidden("READ_ONLY", "read only").errorCode()).isEqualTo("READ_ONLY");
         assertThat(SeedApiException.notFound("missing").httpStatus()).isEqualTo(404);
         assertThat(SeedApiException.duplicateKey("exists").errorCode()).isEqualTo(CommonErrorCodes.DUPLICATE_KEY);
+        SeedApiException tooLarge = SeedApiException.payloadTooLarge("body exceeds 10MB");
+        assertThat(tooLarge.httpStatus()).isEqualTo(413);
+        assertThat(tooLarge.errorCode()).isEqualTo(CommonErrorCodes.PAYLOAD_TOO_LARGE);
         assertThat(SeedApiException.tooManyRequests("slow down").httpStatus()).isEqualTo(429);
 
         IllegalStateException cause = new IllegalStateException("boom");

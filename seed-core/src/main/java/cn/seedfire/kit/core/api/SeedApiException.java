@@ -81,6 +81,11 @@ public class SeedApiException extends RuntimeException {
         return new SeedApiException(401, CommonErrorCodes.UNAUTHORIZED, message);
     }
 
+    /** 构造自定义语义码的 401 未认证错误（如区分令牌过期、签名无效或重放攻击）。 */
+    public static SeedApiException unauthorized(String errorCode, String message) {
+        return new SeedApiException(401, errorCode, message);
+    }
+
     /** 构造 403 禁止访问错误。 */
     public static SeedApiException forbidden(String message) {
         return new SeedApiException(403, CommonErrorCodes.FORBIDDEN, message);
@@ -109,6 +114,11 @@ public class SeedApiException extends RuntimeException {
     /** 构造带明细的 409 唯一键重复错误。 */
     public static SeedApiException duplicateKey(String message, Object detail) {
         return new SeedApiException(409, CommonErrorCodes.DUPLICATE_KEY, message, detail);
+    }
+
+    /** 构造 413 请求体超限错误。 */
+    public static SeedApiException payloadTooLarge(String message) {
+        return new SeedApiException(413, CommonErrorCodes.PAYLOAD_TOO_LARGE, message);
     }
 
     /** 构造 429 限流或频率受限错误。 */
