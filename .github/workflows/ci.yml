@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [ main, 'feat/**' ]
+    branches: [ main ]
   pull_request:
     branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -27,4 +31,4 @@ jobs:
           cache: maven
 
       - name: Verify
-        run: mvn -B verify
+        run: mvn -B -s .github/ci-settings.xml verify

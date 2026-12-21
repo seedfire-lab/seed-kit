@@ -16,11 +16,10 @@
 | :--- | :--- | :--- | :--- |
 | `seed-bom` | `cn.seedfire:seed-bom` | 依赖版本清单（BOM，零第三方污染） | 已就绪 |
 | `seed-core` | `cn.seedfire:seed-core` | 纯 JDK 17 零依赖核心工具 | 已就绪 |
-| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断与异步/定时任务 MDC 透传 | 已就绪 |
-| `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 自动补齐与兜底全局异常处理 | 已就绪 |
+| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断与异步/定时任务 MDC 透传（`v0.5.0` 将补齐有界异步审计） | 已就绪 |
+| `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 补齐、兜底异常处理、HS256 JWT / Cookie 与双向 AK/SK 签名 | 已就绪 |
 | `seed-spring-boot-starter-webflux` | `cn.seedfire:seed-spring-boot-starter-webflux` | WebFlux `X-Trace-Id`、Micrometer 跨线程 MDC 传播与 `WebClient` 出口透传 | 已就绪 |
-| `seed-resilience` | `cn.seedfire:seed-resilience` | 基于 Caffeine 的本地防爆破与限流组件 | 规划中 |
-| `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | Redis 分布式锁 / 防重放封装 | 规划中 |
+| `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | Redis 命名空间前缀隔离、分布式锁、幂等/Nonce 防重放与滑动窗口频控（`v0.5.0`） | 规划中 |
 
 ## 快速开始
 
@@ -32,7 +31,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.3.0</version>
+            <version>0.4.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -145,9 +144,32 @@ seed:
       default-internal-error-message: "Internal server error" # 500 兜底文案，可按需覆盖为中文
 ```
 
+### 轻量认证、Cookie 与开放 API 双向 AK/SK 签名（`seed-spring-boot-starter-web`，`v0.4.0`）
+
+- **`Hs256JwtCodec` / `SessionCookieSupport`**（`cn.seedfire.kit.web.auth.*`）：
+  - 基于 Jackson 3 `JsonMapper` 与纯 JDK `HmacSHA256`，校验密钥 `>= 32B`、`alg == "HS256"`、可选 `expectedIssuer`（`iss` 防同域跨服务串用）、秒级精度对齐、超长（>8KB）直接 401 拒绝及无状态 `revokedChecker` 与半程滑动续期 `shouldRenew`；
+  - `SessionCookieSupport` 强制 `HttpOnly=true`、拒绝 `SameSite=None + secure=false`、归一化子路径防串泄漏并校验 RFC 6265 Cookie 值字符集。
+- **开放 API 双向 AK/SK 签名**（`cn.seedfire.kit.web.signature.*`）：
+  - 入站继承 `AbstractOpenApiSignatureFilter<P>` 并通过 `FilterRegistrationBean` 限定路径（如 `/open/*`，`setOrder(DEFAULT_FILTER_ORDER)` 晚于 `TraceIdFilter`），内置有界 `CachedBodyHttpServletRequest`（默认 10MB）、验签通过后再记 Nonce 防缓存污染、回调可抛 `SeedApiException` 区分 401/403/503，错误统一输出 5 字段 `ApiResponse`；
+  - 出站在目标服务的 `RestClient` 显式挂载 `SeedSignatureClientHttpRequestInterceptor`（支持静态密钥或动态 `Supplier<SecretValue>`，与 `TraceIdClientHttpRequestInterceptor` 完全正交）。
+
+```java
+// 出站自动签名示例
+RestClient notifyClient = RestClient.builder()
+        .baseUrl("http://seednotify-backend:8100")
+        .requestInterceptor(new SeedSignatureClientHttpRequestInterceptor(appKey, secretKey))
+        .build();
+```
+
 ### 当前已包含能力（`seed-core`）
 
-- **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码及 HTTP 语义业务异常基类。
+- **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码及 HTTP 语义业务异常基类（含 `payloadTooLarge` 与自定义码 `unauthorized`）。
+- **`AuthPrincipal` / `AuthSources`**（`cn.seedfire.kit.core.auth.*`）：星火生态统一无状态认证身份记录（`subjectId`/`username`/`role`/`authSource`），预留 `SEED_AUTH` OIDC 扩展位。
+- **`Money`**（`cn.seedfire.kit.core.money.Money`）：面向支付与财务的不可变金额值对象（`long minorUnits` + ISO-4217 2 位小数），严禁 `double`、异币种比较抛异常、确定性 `BigInteger` 最大余数分摊 `allocate` / `allocateEqually`（完整支持负金额退款/冲销）。
+- **`StateTransitions`**（`cn.seedfire.kit.core.state.StateTransitions`）：不可变枚举状态机合法迁移校验器，支持终态误配检查与自定义业务异常工厂。
+- **`PasswordHasher` / `SecretGenerator` / `SeedSignatureHeaders` / `SignatureValidator`**（`cn.seedfire.kit.core.crypto.*`）：PBKDF2-HMAC-SHA256 口令哈希（含长度防 DoS 与 `needsRehash`）、`SecureRandom` 高熵凭据与去易混字符可读短口令、下沉至内核供 Servlet/WebFlux/原生进程共享的 AK/SK 协议头与整秒时间窗/Nonce 校验器。
+- **`DataMasker`**（`cn.seedfire.kit.core.security.DataMasker`）：面向前端与只读演示态的字段级展示脱敏（手机含 `+86`、邮箱、AK 短后缀防暴露、IPv4/IPv6、身份证、银行卡、Unicode 码点安全姓名）。
+- **`SafePlaceholderRenderer` / `SqlPatterns` / `SlugCodes`**（`cn.seedfire.kit.core.text.*`）：白名单单趟切片安全占位符渲染器（防 SSTI/XSS 与嵌套二次展开）、SQL `LIKE/ILIKE` 通配符安全转义与全生态标准短码校验归一化。
 
 - **`Ulid`**（`cn.seedfire.kit.core.id.Ulid`）：26 位 Crockford Base32 编码的 ULID 生成、校验与时间戳解析。
 - **`Enums`**（`cn.seedfire.kit.core.enums.Enums`）：面向配置/持久化字符串的安全枚举解析，非法值快速失败并附带允许值清单。

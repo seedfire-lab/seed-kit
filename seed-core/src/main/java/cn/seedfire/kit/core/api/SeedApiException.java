@@ -81,14 +81,19 @@ public class SeedApiException extends RuntimeException {
         return new SeedApiException(401, CommonErrorCodes.UNAUTHORIZED, message);
     }
 
+    /** 构造自定义语义码的 401 未认证错误（{@code errorCode} 为空白时回退为 {@link CommonErrorCodes#UNAUTHORIZED}）。 */
+    public static SeedApiException unauthorized(String errorCode, String message) {
+        return new SeedApiException(401, fallbackErrorCode(errorCode, CommonErrorCodes.UNAUTHORIZED), message);
+    }
+
     /** 构造 403 禁止访问错误。 */
     public static SeedApiException forbidden(String message) {
         return new SeedApiException(403, CommonErrorCodes.FORBIDDEN, message);
     }
 
-    /** 构造自定义语义码的 403 禁止访问错误。 */
+    /** 构造自定义语义码的 403 禁止访问错误（{@code errorCode} 为空白时回退为 {@link CommonErrorCodes#FORBIDDEN}）。 */
     public static SeedApiException forbidden(String errorCode, String message) {
-        return new SeedApiException(403, errorCode, message);
+        return new SeedApiException(403, fallbackErrorCode(errorCode, CommonErrorCodes.FORBIDDEN), message);
     }
 
     /** 构造 404 资源不存在错误。 */
@@ -96,9 +101,9 @@ public class SeedApiException extends RuntimeException {
         return new SeedApiException(404, CommonErrorCodes.NOT_FOUND, message);
     }
 
-    /** 构造 409 状态或资源冲突错误。 */
+    /** 构造 409 状态或资源冲突错误（{@code errorCode} 为空白时回退为 {@link CommonErrorCodes#CONFLICT}）。 */
     public static SeedApiException conflict(String errorCode, String message, Object detail) {
-        return new SeedApiException(409, errorCode, message, detail);
+        return new SeedApiException(409, fallbackErrorCode(errorCode, CommonErrorCodes.CONFLICT), message, detail);
     }
 
     /** 构造 409 唯一键重复错误。 */
@@ -111,18 +116,27 @@ public class SeedApiException extends RuntimeException {
         return new SeedApiException(409, CommonErrorCodes.DUPLICATE_KEY, message, detail);
     }
 
+    /** 构造 413 请求体超限错误。 */
+    public static SeedApiException payloadTooLarge(String message) {
+        return new SeedApiException(413, CommonErrorCodes.PAYLOAD_TOO_LARGE, message);
+    }
+
     /** 构造 429 限流或频率受限错误。 */
     public static SeedApiException tooManyRequests(String message) {
         return new SeedApiException(429, CommonErrorCodes.TOO_MANY_REQUESTS, message);
     }
 
-    /** 构造自定义语义码与明细的 429 错误。 */
+    /** 构造自定义语义码与明细的 429 错误（{@code errorCode} 为空白时回退为 {@link CommonErrorCodes#TOO_MANY_REQUESTS}）。 */
     public static SeedApiException tooManyRequests(String errorCode, String message, Object detail) {
-        return new SeedApiException(429, errorCode, message, detail);
+        return new SeedApiException(429, fallbackErrorCode(errorCode, CommonErrorCodes.TOO_MANY_REQUESTS), message, detail);
     }
 
     /** 构造 500 内部错误（{@code message} 须为对调用方安全的提示文案）。 */
     public static SeedApiException internalError(String message, Throwable cause) {
         return new SeedApiException(500, CommonErrorCodes.INTERNAL_ERROR, message, null, cause);
+    }
+
+    private static String fallbackErrorCode(String errorCode, String defaultCode) {
+        return (errorCode == null || errorCode.isBlank()) ? defaultCode : errorCode.strip();
     }
 }
