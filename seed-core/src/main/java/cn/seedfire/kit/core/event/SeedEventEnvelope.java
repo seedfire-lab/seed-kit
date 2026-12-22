@@ -15,26 +15,35 @@ import cn.seedfire.kit.core.text.SlugCodes;
  *
  * <p>适用于业务生产方本地 Outbox、独立事件中枢（{@code SeedEvent}）与业务消费方 Inbox 的端到端标准传输契约：
  * <ul>
- *   <li><b>泛型分层使用</b>：业务生产/消费方使用强类型领域 DTO（如 {@code SeedEventEnvelope<OrderPaidPayload>}）；
- *       中枢与传输层在 Web/Jackson 层使用 {@code SeedEventEnvelope<JsonNode>} 直接透传原生嵌套 JSON，零二次字符串转义；</li>
- *   <li><b>强契约校验</b>：{@code eventId} 空白时自动签发 26 位 {@link Ulid}，非空时校验合法并归一化为大写；
- *       {@code eventType} 须匹配四段式点分小写版本正则；{@code source} 须符合 {@link SlugCodes} 契约；
- *       {@code orderingKey} 空白时自动回退为 {@code aggregateId}；{@code headers} 始终冻结为不可变映射；</li>
- *   <li><b>JSON 序列化洁癖</b>：所有辅助方法均不以 {@code get}/{@code is} 开头，确保 Jackson 严格输出固定 12 字段。</li>
+ *   <li><b>构造器严格模式 vs {@link Builder} 默认值分层</b>：
+ *       规范紧凑构造器面向入站反序列化与持久化还原，<b>绝不静默自动生成 {@code eventId}、{@code occurredAt} 或回退
+ *       {@code orderingKey}</b>，且对 {@code eventId}/{@code eventType}/{@code source} 严禁首尾空白，杜绝生产方漏传或拼错
+ *       {@code eventId} 时因静默生成新 ULID 导致全局幂等键失效；业务生产方构造新事件请使用 {@link #builder()} /
+ *       {@link #builder(String, String)}，由 {@link Builder#build()} 自动补齐默认 {@code eventId}、{@code orderingKey}、
+ *       {@code schemaVersion = 1} 与 {@code occurredAt}；</li>
+ *   <li><b>泛型与批量隔离约定</b>：业务生产/消费方使用强类型领域 DTO（如 {@code SeedEventEnvelope<OrderPaidPayload>}）；
+ *       中枢与传输层在 Web/Jackson 层使用 {@code SeedEventEnvelope<JsonNode>} 直接透传原生嵌套 JSON，零二次字符串转义。
+ *       批量入站接口（如 {@code publish-batch}）如需逐条隔离错误，应先解析为 {@code List<JsonNode>} 再逐条绑定
+ *       {@code SeedEventEnvelope}；</li>
+ *   <li><b>双版本字段语义</b>：{@code eventType} 末尾 {@code .vN} 标识不兼容的大版本事件路由契约，
+ *       {@code schemaVersion}（{@code [1, 32767]}，对齐 PostgreSQL {@code SMALLINT}）标识同一事件类型下的载荷结构修订号，
+ *       两者允许独立演进；</li>
+ *   <li><b>安全与 JSON 序列化洁癖</b>：{@link #toString()} 仅输出标量摘要与 {@code headerKeys}，绝不打印
+ *       {@code payload} 与 {@code headers} 明文值；所有辅助方法均不以 {@code get}/{@code is} 开头，确保 Jackson 严格输出固定 12 字段。</li>
  * </ul>
  *
  * @param <T>           事件业务载荷类型（不可为 {@code null}）
- * @param eventId       全局唯一事件 ID（26 位 {@link Ulid}，兼作全局幂等键；为空或空白时自动签发）
- * @param eventType     四段式事件类型编码（如 {@code pay.order.paid.v1}，最长 {@value #MAX_EVENT_TYPE_LENGTH}）
- * @param source        生产方应用编码（符合 {@link SlugCodes}，最长 {@value #MAX_SOURCE_LENGTH}）
- * @param aggregateType 领域聚合根类型（如 {@code PAYMENT_ORDER}，最长 {@value #MAX_AGGREGATE_TYPE_LENGTH}）
- * @param aggregateId   业务主单号或聚合根 ID（最长 {@value #MAX_AGGREGATE_ID_LENGTH}）
- * @param orderingKey   顺序分区键（为空或空白时默认回退为 {@code aggregateId}，最长 {@value #MAX_ORDERING_KEY_LENGTH}）
- * @param schemaVersion 载荷结构版本号（须 {@code >= 1}，Builder 默认 {@value #DEFAULT_SCHEMA_VERSION}）
- * @param occurredAt    业务事件真实发生时间（UTC {@link Instant}，为 {@code null} 时默认 {@link Instant#now()}）
+ * @param eventId       全局唯一事件 ID（必填合法 26 位 {@link Ulid}，内部归一化为大写，兼作全局幂等键；{@link Builder} 空白时自动签发）
+ * @param eventType     四段式事件类型编码（必填，严禁首尾空白，如 {@code pay.order.paid.v1}，最长 {@value #MAX_EVENT_TYPE_LENGTH}）
+ * @param source        生产方应用编码（必填，严禁首尾空白，符合 {@link SlugCodes}，最长 {@value #MAX_SOURCE_LENGTH}）
+ * @param aggregateType 领域聚合根类型（必填非空白，如 {@code PAYMENT_ORDER}，最长 {@value #MAX_AGGREGATE_TYPE_LENGTH}）
+ * @param aggregateId   业务主单号或聚合根 ID（必填非空白，最长 {@value #MAX_AGGREGATE_ID_LENGTH}）
+ * @param orderingKey   顺序分区键（必填非空白，最长 {@value #MAX_ORDERING_KEY_LENGTH}；{@link Builder} 空白时默认回退为 {@code aggregateId}）
+ * @param schemaVersion 载荷结构版本号（须在 {@code [1, 32767]}，{@link Builder} 默认 {@value #DEFAULT_SCHEMA_VERSION}）
+ * @param occurredAt    业务事件真实发生时间（UTC {@link Instant}，必填非 {@code null}；{@link Builder} 为 {@code null} 时默认 {@link Instant#now()}）
  * @param deliverAt     可选跨系统延迟投递时间（{@code null} 表示立即投递）
  * @param traceId       全链路追踪 ID（必填非空白，最长 {@value #MAX_TRACE_ID_LENGTH}）
- * @param headers       扩展字符串元数据（不可变映射，最多 {@value #MAX_HEADERS_ENTRIES} 项，键与值均不可为 {@code null}）
+ * @param headers       扩展字符串元数据（{@code null} 归一为不可变空 Map，最多 {@value #MAX_HEADERS_ENTRIES} 项，key 须匹配 {@code ^[A-Za-z0-9_.-]{1,64}$}，value 非 {@code null} 且禁控制字符）
  * @param payload       业务载荷对象（不可为 {@code null}；涉钱金额约定使用 {@code amountFen} 整数分与 ISO-4217 {@code currency}）
  */
 public record SeedEventEnvelope<T>(
@@ -56,8 +65,14 @@ public record SeedEventEnvelope<T>(
     public static final Pattern EVENT_TYPE_PATTERN =
             Pattern.compile("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2}\\.v[1-9][0-9]*$");
 
+    /** 扩展头 key 安全字符集正则（禁止空白、冒号与控制字符，防日志注入与 HTTP 头注入）。 */
+    public static final Pattern HEADER_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9_.-]{1,64}$");
+
     /** 默认载荷结构版本号。 */
     public static final int DEFAULT_SCHEMA_VERSION = 1;
+
+    /** 最大载荷结构版本号（对齐 PostgreSQL {@code SMALLINT} 上限）。 */
+    public static final int MAX_SCHEMA_VERSION = Short.MAX_VALUE;
 
     /** {@code eventType} 最大长度。 */
     public static final int MAX_EVENT_TYPE_LENGTH = 128;
@@ -96,39 +111,36 @@ public record SeedEventEnvelope<T>(
     public static final String HEADER_TENANT_ID = "tenantId";
 
     public SeedEventEnvelope {
-        if (eventId == null || eventId.isBlank()) {
-            eventId = Ulid.next();
-        } else {
-            String trimmedId = eventId.strip();
-            if (!Ulid.isValid(trimmedId)) {
-                throw new IllegalArgumentException("eventId must be a valid 26-char ULID: " + eventId);
-            }
-            eventId = trimmedId.toUpperCase(Locale.ROOT);
+        if (eventId == null || !Ulid.isValid(eventId)) {
+            throw new IllegalArgumentException("eventId must be a valid 26-char ULID: " + eventId);
         }
+        eventId = eventId.toUpperCase(Locale.ROOT);
 
-        eventType = requireBoundedText(eventType, "eventType", MAX_EVENT_TYPE_LENGTH);
-        if (!EVENT_TYPE_PATTERN.matcher(eventType).matches()) {
+        if (eventType == null || eventType.length() > MAX_EVENT_TYPE_LENGTH
+                || !EVENT_TYPE_PATTERN.matcher(eventType).matches()) {
             throw new IllegalArgumentException(
-                    "eventType must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2}\\.v[1-9][0-9]*$: " + eventType);
+                    "eventType must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2}\\.v[1-9][0-9]*$ (<= "
+                            + MAX_EVENT_TYPE_LENGTH + "): " + eventType);
         }
 
-        source = requireBoundedText(source, "source", MAX_SOURCE_LENGTH);
-        SlugCodes.requireValid(source, "source");
+        if (source == null || source.length() > MAX_SOURCE_LENGTH || !SlugCodes.isValid(source)) {
+            throw new IllegalArgumentException(
+                    "source must match ^[a-z0-9][a-z0-9_-]{1,63}$ (<= " + MAX_SOURCE_LENGTH + "): " + source);
+        }
 
         aggregateType = requireBoundedText(aggregateType, "aggregateType", MAX_AGGREGATE_TYPE_LENGTH);
         aggregateId = requireBoundedText(aggregateId, "aggregateId", MAX_AGGREGATE_ID_LENGTH);
+        orderingKey = requireBoundedText(orderingKey, "orderingKey", MAX_ORDERING_KEY_LENGTH);
 
-        if (orderingKey == null || orderingKey.isBlank()) {
-            orderingKey = aggregateId;
-        } else {
-            orderingKey = requireBoundedText(orderingKey, "orderingKey", MAX_ORDERING_KEY_LENGTH);
+        if (schemaVersion < 1 || schemaVersion > MAX_SCHEMA_VERSION) {
+            throw new IllegalArgumentException(
+                    "schemaVersion must be between 1 and " + MAX_SCHEMA_VERSION + ": " + schemaVersion);
         }
 
-        if (schemaVersion < 1) {
-            throw new IllegalArgumentException("schemaVersion must be >= 1: " + schemaVersion);
+        if (occurredAt == null) {
+            throw new IllegalArgumentException("occurredAt must not be null");
         }
 
-        occurredAt = (occurredAt == null) ? Instant.now() : occurredAt;
         traceId = requireBoundedText(traceId, "traceId", MAX_TRACE_ID_LENGTH);
         headers = freezeHeaders(headers);
 
@@ -137,7 +149,7 @@ public record SeedEventEnvelope<T>(
         }
     }
 
-    /** 创建新的事件信封链式构建器（{@code schemaVersion} 默认为 {@value #DEFAULT_SCHEMA_VERSION}）。 */
+    /** 创建新的事件信封链式构建器（默认自动补齐 {@code eventId}、{@code orderingKey}、{@code schemaVersion = 1}、{@code occurredAt}）。 */
     public static <T> Builder<T> builder() {
         return new Builder<>();
     }
@@ -147,7 +159,9 @@ public record SeedEventEnvelope<T>(
         return new Builder<T>().eventType(eventType).source(source);
     }
 
-    /** 返回替换整个 {@code headers} 后的新信封浅拷贝（不修改原信封）。 */
+    /**
+     * 返回替换整个 {@code headers} 后的新信封浅拷贝（不修改原信封；传入 {@code null} 或空 Map 表示清空全部扩展头）。
+     */
     public SeedEventEnvelope<T> withHeaders(Map<String, String> newHeaders) {
         return new SeedEventEnvelope<>(
                 this.eventId,
@@ -168,7 +182,8 @@ public record SeedEventEnvelope<T>(
     /**
      * 返回在原有 {@code headers} 基础上叠加 {@code extraHeaders} 后的新信封浅拷贝（不修改原信封；同名键以新值覆盖）。
      *
-     * <p>典型用于事件中枢出站投递时动态注入 {@value #HEADER_REPLAY} / {@value #HEADER_REPLAY_BATCH_ID}。
+     * <p>传入 {@code null} 或空 Map 表示不追加任何扩展头，直接返回 {@code this}。
+     * 典型用于事件中枢出站投递时动态注入 {@value #HEADER_REPLAY} / {@value #HEADER_REPLAY_BATCH_ID}。
      */
     public SeedEventEnvelope<T> withAddedHeaders(Map<String, String> extraHeaders) {
         if (extraHeaders == null || extraHeaders.isEmpty()) {
@@ -183,11 +198,11 @@ public record SeedEventEnvelope<T>(
 
     /** 返回追加或覆盖单个 header 后的新信封浅拷贝（不修改原信封）。 */
     public SeedEventEnvelope<T> withHeader(String key, String value) {
-        String cleanKey = validateHeaderKey(key);
-        String validValue = validateHeaderValue(cleanKey, value);
+        String validKey = validateHeaderKey(key);
+        String validValue = validateHeaderValue(validKey, value);
         Map<String, String> merged = new LinkedHashMap<>(this.headers.size() + 1);
         merged.putAll(this.headers);
-        merged.put(cleanKey, validValue);
+        merged.put(validKey, validValue);
         return withHeaders(merged);
     }
 
@@ -196,7 +211,11 @@ public record SeedEventEnvelope<T>(
         return this.deliverAt != null;
     }
 
-    /** 判断当前事件是否带有重放标记（{@code headers.get("replay")} 为 {@code "true"}，大小写不敏感）。 */
+    /**
+     * 判断当前事件是否带有重放标记（{@code headers.get("replay")} 为 {@code "true"}，大小写不敏感）。
+     *
+     * <p><b>安全红线</b>：本标记<b>仅用于日志观测、审计追踪与告警抑制，严禁消费方据此跳过 {@code <app>_inbox_event} 幂等去重检查</b>。
+     */
     public boolean replayed() {
         return "true".equalsIgnoreCase(this.headers.get(HEADER_REPLAY));
     }
@@ -204,6 +223,25 @@ public record SeedEventEnvelope<T>(
     /** 按键读取扩展头（不存在或入参为 {@code null} 返回 {@code null}）。 */
     public String header(String key) {
         return key == null ? null : this.headers.get(key);
+    }
+
+    /**
+     * 安全脱敏摘要输出：仅包含事件标量元数据与 {@code headerKeys}，隐去 {@code payload} 与 {@code headers} 值以防日志泄漏敏感业务数据。
+     */
+    @Override
+    public String toString() {
+        return "SeedEventEnvelope[eventId=" + this.eventId
+                + ", eventType=" + this.eventType
+                + ", source=" + this.source
+                + ", aggregateType=" + this.aggregateType
+                + ", aggregateId=" + this.aggregateId
+                + ", orderingKey=" + this.orderingKey
+                + ", schemaVersion=" + this.schemaVersion
+                + ", occurredAt=" + this.occurredAt
+                + ", deliverAt=" + this.deliverAt
+                + ", traceId=" + this.traceId
+                + ", headerKeys=" + this.headers.keySet()
+                + ", payload=[REDACTED]]";
     }
 
     private static String requireBoundedText(String value, String fieldName, int maxLength) {
@@ -228,26 +266,18 @@ public record SeedEventEnvelope<T>(
         }
         Map<String, String> copy = new LinkedHashMap<>(rawHeaders.size());
         for (Map.Entry<String, String> entry : rawHeaders.entrySet()) {
-            String cleanKey = validateHeaderKey(entry.getKey());
-            if (copy.containsKey(cleanKey)) {
-                throw new IllegalArgumentException("Duplicate header key after trimming: " + cleanKey);
-            }
-            String value = validateHeaderValue(cleanKey, entry.getValue());
-            copy.put(cleanKey, value);
+            String validKey = validateHeaderKey(entry.getKey());
+            String validValue = validateHeaderValue(validKey, entry.getValue());
+            copy.put(validKey, validValue);
         }
         return Collections.unmodifiableMap(copy);
     }
 
-    private static String validateHeaderKey(String rawKey) {
-        if (rawKey == null || rawKey.isBlank()) {
-            throw new IllegalArgumentException("header key must not be blank");
+    private static String validateHeaderKey(String key) {
+        if (key == null || key.length() > MAX_HEADER_KEY_LENGTH || !HEADER_KEY_PATTERN.matcher(key).matches()) {
+            throw new IllegalArgumentException("header key must match ^[A-Za-z0-9_.-]{1,64}$");
         }
-        String cleanKey = rawKey.strip();
-        if (cleanKey.length() > MAX_HEADER_KEY_LENGTH) {
-            throw new IllegalArgumentException(
-                    "header key exceeds max length " + MAX_HEADER_KEY_LENGTH + ": " + cleanKey.length());
-        }
-        return cleanKey;
+        return key;
     }
 
     private static String validateHeaderValue(String key, String value) {
@@ -259,10 +289,19 @@ public record SeedEventEnvelope<T>(
                     "header value for key '" + key + "' exceeds max length "
                             + MAX_HEADER_VALUE_LENGTH + ": " + value.length());
         }
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) {
+                throw new IllegalArgumentException(
+                        "header value for key '" + key + "' must not contain ISO control characters");
+            }
+        }
         return value;
     }
 
-    /** {@link SeedEventEnvelope} 链式构建器。 */
+    /**
+     * {@link SeedEventEnvelope} 链式构建器（面向生产方构造新事件，自动填充 {@code eventId}、{@code orderingKey}、
+     * {@code schemaVersion = 1} 与 {@code occurredAt} 默认值）。
+     */
     public static final class Builder<T> {
 
         private String eventId;
@@ -350,15 +389,24 @@ public record SeedEventEnvelope<T>(
         }
 
         public SeedEventEnvelope<T> build() {
+            String resolvedEventId = (this.eventId == null || this.eventId.isBlank())
+                    ? Ulid.next()
+                    : this.eventId;
+            String resolvedOrderingKey = (this.orderingKey == null || this.orderingKey.isBlank())
+                    ? this.aggregateId
+                    : this.orderingKey;
+            Instant resolvedOccurredAt = (this.occurredAt == null)
+                    ? Instant.now()
+                    : this.occurredAt;
             return new SeedEventEnvelope<>(
-                    this.eventId,
+                    resolvedEventId,
                     this.eventType,
                     this.source,
                     this.aggregateType,
                     this.aggregateId,
-                    this.orderingKey,
+                    resolvedOrderingKey,
                     this.schemaVersion,
-                    this.occurredAt,
+                    resolvedOccurredAt,
                     this.deliverAt,
                     this.traceId,
                     this.headers,

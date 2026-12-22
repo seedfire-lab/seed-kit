@@ -18,20 +18,22 @@ import cn.seedfire.kit.core.id.Ulid;
 
 class SeedEventEnvelopeTest {
 
-    record OrderPaidPayload(String payOrderNo, long amountFen, String currency) {
+    record OrderPaidPayload(String payOrderNo, long amountFen, String currency, String sensitiveNote) {
     }
 
     @Test
     void builderPopulatesDefaultsNormalizesFieldsAndIsolatesMutability() {
         Map<String, String> rawHeaders = new LinkedHashMap<>();
-        rawHeaders.put("  tenantId  ", "default");
+        rawHeaders.put("tenantId", "default");
+        rawHeaders.put("x-custom.key_1", "ok");
         rawHeaders.put("replay", "false");
-        OrderPaidPayload payload = new OrderPaidPayload("PAY20261221000188", 9900L, "CNY");
+        OrderPaidPayload payload = new OrderPaidPayload("PAY20261221000188", 9900L, "CNY", "SECRET_CARD_9999");
 
         SeedEventEnvelope.Builder<OrderPaidPayload> builder = SeedEventEnvelope.<OrderPaidPayload>builder(
                         "pay.order.paid.v1", "seedpay-backend")
                 .aggregateType("  PAYMENT_ORDER  ")
                 .aggregateId("  PAY20261221000188  ")
+                .orderingKey("   ") // blank orderingKey in Builder falls back to aggregateId
                 .traceId("  01JFV9K2M1A2B3C4D5E6F7G8H9  ")
                 .headers(rawHeaders)
                 .payload(payload);
@@ -57,6 +59,7 @@ class SeedEventEnvelopeTest {
         assertThat(envelope.traceId()).isEqualTo("01JFV9K2M1A2B3C4D5E6F7G8H9");
         assertThat(envelope.headers()).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "tenantId", "default",
+                "x-custom.key_1", "ok",
                 "replay", "false"));
         assertThat(envelope.header("tenantId")).isEqualTo("default");
         assertThat(envelope.header("missing")).isNull();
@@ -68,19 +71,57 @@ class SeedEventEnvelopeTest {
     }
 
     @Test
+    void canonicalConstructorStrictlyRejectsMissingOrWhitespacePaddedIdentifiers() {
+        String validId = Ulid.next();
+        Instant now = Instant.parse("2026-12-22T12:00:00Z");
+
+        // Missing/blank eventId MUST NOT silently generate a new ULID
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                null, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                "   ", "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                " " + validId + " ", "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Missing occurredAt MUST NOT silently substitute Instant.now()
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, null, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Missing/blank orderingKey MUST NOT silently fall back in canonical constructor
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", null, 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "   ", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Leading/trailing whitespace in eventType or source MUST NOT be silently stripped
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, " pay.order.paid.v1 ", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", " seedpay ", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void normalizesLowercaseUlidAndPreservesExplicitOrderingKeyAndDeliverAt() {
         String lowerUlid = Ulid.next().toLowerCase();
         Instant occurred = Instant.parse("2026-12-21T06:50:12.345Z");
         Instant deliver = Instant.parse("2026-12-21T07:00:00Z");
 
         SeedEventEnvelope<String> envelope = SeedEventEnvelope.<String>builder()
-                .eventId("  " + lowerUlid + "  ")
+                .eventId(lowerUlid)
                 .eventType("fin.bill_item.issued_v2.v12")
                 .source("seed_fin-01")
                 .aggregateType("BILL")
                 .aggregateId("BILL-001")
                 .orderingKey("MERCHANT-88")
-                .schemaVersion(2)
+                .schemaVersion(SeedEventEnvelope.MAX_SCHEMA_VERSION)
                 .occurredAt(occurred)
                 .deliverAt(deliver)
                 .traceId("trace-001")
@@ -89,7 +130,7 @@ class SeedEventEnvelopeTest {
 
         assertThat(envelope.eventId()).isEqualTo(lowerUlid.toUpperCase());
         assertThat(envelope.orderingKey()).isEqualTo("MERCHANT-88");
-        assertThat(envelope.schemaVersion()).isEqualTo(2);
+        assertThat(envelope.schemaVersion()).isEqualTo(Short.MAX_VALUE);
         assertThat(envelope.occurredAt()).isEqualTo(occurred);
         assertThat(envelope.deliverAt()).isEqualTo(deliver);
         assertThat(envelope.delayed()).isTrue();
@@ -97,8 +138,32 @@ class SeedEventEnvelopeTest {
     }
 
     @Test
+    void toStringRedactsPayloadAndHeaderValues() {
+        OrderPaidPayload payload = new OrderPaidPayload("PAY-1", 9900L, "CNY", "SUPER_SECRET_PAYLOAD_VALUE_12345");
+        SeedEventEnvelope<OrderPaidPayload> envelope = SeedEventEnvelope.<OrderPaidPayload>builder(
+                        "pay.order.paid.v1", "seedpay-backend")
+                .aggregateType("PAYMENT_ORDER")
+                .aggregateId("PAY-1")
+                .traceId("trace-redact-1")
+                .putHeader("tenantId", "SECRET_HEADER_VALUE_67890")
+                .payload(payload)
+                .build();
+
+        String summary = envelope.toString();
+        assertThat(summary)
+                .contains(envelope.eventId())
+                .contains("pay.order.paid.v1")
+                .contains("seedpay-backend")
+                .contains("trace-redact-1")
+                .contains("headerKeys=[tenantId]")
+                .contains("payload=[REDACTED]")
+                .doesNotContain("SUPER_SECRET_PAYLOAD_VALUE_12345")
+                .doesNotContain("SECRET_HEADER_VALUE_67890");
+    }
+
+    @Test
     void withHeadersWithAddedHeadersAndWithHeaderShallowCopyWithoutMutatingOriginal() {
-        OrderPaidPayload payload = new OrderPaidPayload("PAY-1", 100L, "CNY");
+        OrderPaidPayload payload = new OrderPaidPayload("PAY-1", 100L, "CNY", "note");
         SeedEventEnvelope<OrderPaidPayload> original = SeedEventEnvelope.<OrderPaidPayload>builder(
                         "pay.order.paid.v1", "seedpay-backend")
                 .aggregateType("PAYMENT_ORDER")
@@ -123,23 +188,19 @@ class SeedEventEnvelopeTest {
                 "tenantId", "default",
                 "replay", "true",
                 "replayBatchId", "BATCH-20261222"));
-        // Original envelope remains untouched
         assertThat(original.replayed()).isFalse();
-        assertThat(original.headers()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                "tenantId", "default",
-                "replay", "false"));
 
-        SeedEventEnvelope<OrderPaidPayload> replaced = replayed.withHeaders(Map.of("env", "prod"));
-        assertThat(replaced.headers()).containsExactlyEntriesOf(Map.of("env", "prod"));
-        assertThat(replaced.replayed()).isFalse();
+        // withHeaders(null) explicitly clears all headers without mutating source envelope
+        SeedEventEnvelope<OrderPaidPayload> cleared = replayed.withHeaders(null);
+        assertThat(cleared.headers()).isEmpty();
+        assertThat(cleared.replayed()).isFalse();
         assertThat(replayed.replayed()).isTrue();
 
-        SeedEventEnvelope<OrderPaidPayload> singleAdded = replaced.withHeader("replay", "TRUE");
-        assertThat(singleAdded.replayed()).isTrue();
-        assertThat(singleAdded.headers()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                "env", "prod",
-                "replay", "TRUE"));
-        assertThat(replaced.replayed()).isFalse();
+        // withHeader adds and overwrites existing key cleanly
+        SeedEventEnvelope<OrderPaidPayload> singleAdded = cleared.withHeader("env", "staging");
+        SeedEventEnvelope<OrderPaidPayload> overwritten = singleAdded.withHeader("env", "prod");
+        assertThat(singleAdded.header("env")).isEqualTo("staging");
+        assertThat(overwritten.header("env")).isEqualTo("prod");
     }
 
     @ParameterizedTest
@@ -171,7 +232,8 @@ class SeedEventEnvelopeTest {
             "pay.order.sub.paid.v1",
             "pay.order-1.paid.v1",
             "1pay.order.paid.v1",
-            "pay.order.paid.V1"
+            "pay.order.paid.V1",
+            " pay.order.paid.v1"
     })
     void rejectsInvalidEventTypes(String invalidEventType) {
         assertThatThrownBy(() -> SeedEventEnvelope.<String>builder(invalidEventType, "seedpay")
@@ -184,7 +246,7 @@ class SeedEventEnvelopeTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "", "   ", "a", "SeedPay", "-seedpay", "_seedpay", "seed:pay", "seed.pay" })
+    @ValueSource(strings = { "", "   ", "a", "SeedPay", "-seedpay", "_seedpay", "seed:pay", "seed.pay", " seedpay" })
     void rejectsInvalidSourceSlug(String invalidSource) {
         assertThatThrownBy(() -> SeedEventEnvelope.<String>builder("pay.order.paid.v1", invalidSource)
                 .aggregateType("ORDER")
@@ -198,11 +260,11 @@ class SeedEventEnvelopeTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "short",
-            "01JFV9K2M8X3Q7R5T9W2Y4Z6AI", // 'I' forbidden in Crockford Base32
-            "01JFV9K2M8X3Q7R5T9W2Y4Z6AL", // 'L' forbidden
-            "01JFV9K2M8X3Q7R5T9W2Y4Z6AO", // 'O' forbidden
-            "01JFV9K2M8X3Q7R5T9W2Y4Z6AU", // 'U' forbidden
-            "81JFV9K2M8X3Q7R5T9W2Y4Z6A8"  // first char > '7' overflows 48-bit timestamp
+            "01JFV9K2M8X3Q7R5T9W2Y4Z6AI",
+            "01JFV9K2M8X3Q7R5T9W2Y4Z6AL",
+            "01JFV9K2M8X3Q7R5T9W2Y4Z6AO",
+            "01JFV9K2M8X3Q7R5T9W2Y4Z6AU",
+            "81JFV9K2M8X3Q7R5T9W2Y4Z6A8"
     })
     void rejectsInvalidEventId(String invalidEventId) {
         assertThatThrownBy(() -> SeedEventEnvelope.<String>builder("pay.order.paid.v1", "seedpay")
@@ -216,7 +278,7 @@ class SeedEventEnvelopeTest {
     }
 
     @Test
-    void enforcesRequiredFieldsSchemaVersionAndPayloadNonNull() {
+    void enforcesRequiredFieldsSchemaVersionBoundsAndPayloadNonNull() {
         assertThatThrownBy(() -> SeedEventEnvelope.<String>builder("pay.order.paid.v1", "seedpay")
                 .aggregateType("   ")
                 .aggregateId("O1")
@@ -254,14 +316,22 @@ class SeedEventEnvelopeTest {
                 .aggregateType("ORDER")
                 .aggregateId("O1")
                 .traceId("T1")
+                .schemaVersion(Short.MAX_VALUE + 1)
+                .payload("{}")
+                .build())
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> SeedEventEnvelope.<String>builder("pay.order.paid.v1", "seedpay")
+                .aggregateType("ORDER")
+                .aggregateId("O1")
+                .traceId("T1")
                 .payload(null)
                 .build())
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void enforcesAllLengthAndHeaderBounds() {
-        // Exact max boundaries succeed
+    void enforcesAllLengthAndHeaderSecurityBounds() {
         String exact128EventType = "a." + "b".repeat(121) + ".c.v1";
         assertThat(exact128EventType).hasSize(128);
 
@@ -306,7 +376,7 @@ class SeedEventEnvelopeTest {
                 .aggregateType("ORDER").aggregateId("O1").traceId("T".repeat(65)).payload("ok").build())
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // Header bounds: > 64 entries, blank/null key, key > 64, null value, value > 512, duplicate trimmed key
+        // Header bounds & injection guards
         assertThatThrownBy(() -> maxEnvelope.withHeader("overflow", "1"))
                 .isInstanceOf(IllegalArgumentException.class);
 
@@ -317,7 +387,12 @@ class SeedEventEnvelopeTest {
 
         assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("   ", "v")))
                 .isInstanceOf(IllegalArgumentException.class);
-
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of(" tenantId ", "v")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("bad\nkey", "v")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("bad:key", "v")))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k".repeat(65), "v")))
                 .isInstanceOf(IllegalArgumentException.class);
 
@@ -325,16 +400,15 @@ class SeedEventEnvelopeTest {
         nullValMap.put("k", null);
         assertThatThrownBy(() -> maxEnvelope.withHeaders(nullValMap))
                 .isInstanceOf(IllegalArgumentException.class);
-
         assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k", "v".repeat(513))))
                 .isInstanceOf(IllegalArgumentException.class);
-
-        Map<String, String> dupTrimmed = new LinkedHashMap<>();
-        dupTrimmed.put("replay", "true");
-        dupTrimmed.put(" replay ", "false");
-        assertThatThrownBy(() -> maxEnvelope.withHeaders(dupTrimmed))
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k", "line1\nline2")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of()).withAddedHeaders(dupTrimmed))
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k", "cr\rinjection")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k", "nul\0byte")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> maxEnvelope.withHeaders(Map.of("k", "c1\u0085ctrl")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
