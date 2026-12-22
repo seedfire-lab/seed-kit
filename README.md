@@ -220,7 +220,8 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
 ### 当前已包含能力（`seed-core`）
 
 - **`AuditEvent` / `AuditLogSink`**（`cn.seedfire.kit.core.audit.*`）：纯 JDK 零依赖不可变审计事件契约（标量 `payload` 防并发污染与超限拦截）与批量下沉 SPI。
-- **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码及 HTTP 语义业务异常基类（含 `payloadTooLarge` 与自定义码 `unauthorized`）。
+- **`SeedEventEnvelope<T>`**（`cn.seedfire.kit.core.event.SeedEventEnvelope`）：纯 JDK 零依赖跨服务统一事件信封泛型 `record`（ULID `eventId` 自动签发、四段式 `eventType` 正则与 `SlugCodes` `source` 强校验、`orderingKey` 自动回退 `aggregateId`、不可变有界 `headers` 与 `withAddedHeaders` 浅拷贝重放头注入，零 Jackson 依赖且无 `get`/`is` JSON 污染）。
+- **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码（含 `SERVICE_UNAVAILABLE`）及 HTTP 语义业务异常基类（含 `payloadTooLarge`、`serviceUnavailable` 与自定义码 `unauthorized`）。
 - **`AuthPrincipal` / `AuthSources`**（`cn.seedfire.kit.core.auth.*`）：星火生态统一无状态认证身份记录（`subjectId`/`username`/`role`/`authSource`），预留 `SEED_AUTH` OIDC 扩展位。
 - **`Money`**（`cn.seedfire.kit.core.money.Money`）：面向支付与财务的不可变金额值对象（`long minorUnits` + ISO-4217 2 位小数），严禁 `double`、异币种比较抛异常、确定性 `BigInteger` 最大余数分摊 `allocate` / `allocateEqually`（完整支持负金额退款/冲销）。
 - **`StateTransitions`**（`cn.seedfire.kit.core.state.StateTransitions`）：不可变枚举状态机合法迁移校验器，支持终态误配检查与自定义业务异常工厂。
