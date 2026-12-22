@@ -177,7 +177,14 @@ public final class Hs256JwtCodec {
     /**
      * 验签、校验有效期/签发者与可选撤销状态并还原 {@link AuthPrincipal}。
      *
-     * <p>任何格式错误、非法编码、算法不匹配、签名篡改、过期、签发者不匹配或已撤销均统一抛出 401 {@link SeedApiException}。
+     * <p><b>401 语义错误码约定</b>（均抛出 HTTP 401 {@link SeedApiException}）：
+     * <ul>
+     *   <li>过期令牌：{@code code = "TOKEN_EXPIRED"}；</li>
+     *   <li>已撤销令牌（{@code revokedChecker} 返回 {@code true}）：{@code code = "TOKEN_REVOKED"}；</li>
+     *   <li>其他非法情形（缺失、超长、格式错误、非法编码、算法不匹配、签名篡改、签发者不匹配）：{@code code = "UNAUTHORIZED"}。</li>
+     * </ul>
+     * <p><b>前端迁移提示</b>：若存量前端拦截器仅按 {@code status === 401 && code === 'UNAUTHORIZED'} 触发登出跳转，
+     * 迁移时请同步兼容 {@code TOKEN_EXPIRED} / {@code TOKEN_REVOKED}，或在业务认证门面层按需收敛。
      *
      * @param token          紧凑格式 JWT 字符串
      * @param revokedChecker 可选撤销判定回调（入参为 {@code jti}，返回 {@code true} 表示已撤销）

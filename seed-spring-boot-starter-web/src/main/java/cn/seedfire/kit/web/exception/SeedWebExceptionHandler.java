@@ -41,11 +41,16 @@ import cn.seedfire.kit.core.crypto.CryptoException;
 import cn.seedfire.kit.core.trace.TraceIds;
 
 /**
- * Servlet（Spring MVC）全生态唯一兜底全局异常处理器。
+ * Servlet（Spring MVC）全生态兜底全局异常处理器。
  *
- * <p>标注 {@link Ordered#LOWEST_PRECEDENCE}：业务项目自定义的 {@link RestControllerAdvice}
- * （如处理数据库唯一约束或领域专属异常）应显式标注更高优先级（如 {@code @Order(Ordered.HIGHEST_PRECEDENCE + 10)}），
- * 业务未拦截的异常平滑回落至本处理器统一收敛为 {@link ApiResponse}。
+ * <p>标注 {@link Ordered#LOWEST_PRECEDENCE}，与最高优先级的 {@link SeedApiExceptionHandler} 协作：
+ * <ul>
+ *   <li>{@link SeedApiException} 在自动装配环境下优先由 {@link SeedApiExceptionHandler}（{@link Ordered#HIGHEST_PRECEDENCE}）
+ *       拦截，防止业务高优先级 Advice 遍历 {@code cause} 链劫持 503 等包装异常（本类同时保留 {@link #handleSeedApiException}
+ *       方法以兼容独立实例化使用）；</li>
+ *   <li>业务项目自定义的 {@link RestControllerAdvice}（如处理数据库唯一约束或领域专属异常）应显式标注更高优先级
+ *       （如 {@code @Order(Ordered.HIGHEST_PRECEDENCE + 10)}），业务未拦截的异常平滑回落至本处理器统一收敛为 {@link ApiResponse}。</li>
+ * </ul>
  *
  * <p><b>作用范围</b>：仅覆盖 {@code DispatcherServlet} 内 Handler 抛出的异常，不覆盖 Servlet Filter、
  * Spring Security 认证鉴权拒绝或容器级 {@code /error} 转发；所有错误响应均显式声明
@@ -71,6 +76,12 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(SeedApiException.class)
     public ResponseEntity<ApiResponse<Object>> handleSeedApiException(SeedApiException ex,
                                                                       HttpServletRequest request) {
+        return renderSeedApiException(ex, request, this.properties);
+    }
+
+    static ResponseEntity<ApiResponse<Object>> renderSeedApiException(SeedApiException ex,
+                                                                      HttpServletRequest request,
+                                                                      SeedWebExceptionProperties properties) {
         String traceId = resolveTraceId(request);
         if (ex.isServerError()) {
             log.error("[API_ERR] traceId={} status={} code={} message={}",
@@ -80,7 +91,7 @@ public class SeedWebExceptionHandler {
                     traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage());
         }
         String message = (ex.getMessage() == null || ex.getMessage().isBlank())
-                ? (ex.isServerError() ? this.properties.getDefaultInternalErrorMessage() : ex.errorCode())
+                ? (ex.isServerError() ? properties.getDefaultInternalErrorMessage() : ex.errorCode())
                 : ex.getMessage();
         Object data = ex.isServerError() ? null : ex.detail();
         return jsonResponse(HttpStatusCode.valueOf(ex.httpStatus()), ex.errorCode(), message, data, traceId);
@@ -274,6 +285,7 @@ public class SeedWebExceptionHandler {
             case 413 -> CommonErrorCodes.PAYLOAD_TOO_LARGE;
             case 415 -> CommonErrorCodes.UNSUPPORTED_MEDIA_TYPE;
             case 429 -> CommonErrorCodes.TOO_MANY_REQUESTS;
+            case 503 -> CommonErrorCodes.SERVICE_UNAVAILABLE;
             default -> (status >= 500) ? CommonErrorCodes.INTERNAL_ERROR : CommonErrorCodes.VALIDATION_ERROR;
         };
     }

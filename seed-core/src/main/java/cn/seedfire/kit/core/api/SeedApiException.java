@@ -136,6 +136,29 @@ public class SeedApiException extends RuntimeException {
         return new SeedApiException(500, CommonErrorCodes.INTERNAL_ERROR, message, null, cause);
     }
 
+    /** 构造 503 服务暂不可用错误（{@code message} 须为对调用方安全的提示文案）。 */
+    public static SeedApiException serviceUnavailable(String message) {
+        return new SeedApiException(503, CommonErrorCodes.SERVICE_UNAVAILABLE, message);
+    }
+
+    /** 构造带根因的 503 服务暂不可用错误（{@code cause} 可为 {@code null}；{@code message} 须为对调用方安全的提示文案）。 */
+    public static SeedApiException serviceUnavailable(String message, Throwable cause) {
+        return new SeedApiException(503, CommonErrorCodes.SERVICE_UNAVAILABLE, message, null, cause);
+    }
+
+    /**
+     * 构造自定义语义码与根因的 503 服务暂不可用错误（{@code errorCode} 为空白时回退为
+     * {@link CommonErrorCodes#SERVICE_UNAVAILABLE}；{@code cause} 可为 {@code null}）。
+     */
+    public static SeedApiException serviceUnavailable(String errorCode, String message, Throwable cause) {
+        return new SeedApiException(
+                503,
+                fallbackErrorCode(errorCode, CommonErrorCodes.SERVICE_UNAVAILABLE),
+                message,
+                null,
+                cause);
+    }
+
     private static String fallbackErrorCode(String errorCode, String defaultCode) {
         return (errorCode == null || errorCode.isBlank()) ? defaultCode : errorCode.strip();
     }

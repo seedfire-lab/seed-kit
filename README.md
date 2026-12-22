@@ -127,7 +127,9 @@ seed:
 #### 3. 作用范围边界与双层 Advice 协作
 
 - **作用范围**：`@RestControllerAdvice` 仅覆盖 `DispatcherServlet` 内 Handler 抛出的异常，不覆盖 Servlet Filter、Spring Security 认证/鉴权拒绝及容器级 `/error`；接入 Spring Security 的服务需在 `AuthenticationEntryPoint` / `AccessDeniedHandler` 中输出同一 `ApiResponse` 信封。
-- **双层 Advice 写法**：Starter 内仅注册唯一的兜底异常处理器 `SeedWebExceptionHandler`（`@Order(Ordered.LOWEST_PRECEDENCE)`）。业务项目如需拦截持久层异常（如 PG 唯一键冲突 `DataAccessException`）或领域专属异常，**必须显式标注更高优先级**：
+- **双层 Advice 协作与防 cause 链劫持**：Starter 自动注册最高优先级的 `SeedApiExceptionHandler`（`@Order(Ordered.HIGHEST_PRECEDENCE)`，仅处理 `SeedApiException`）与最低优先级的兜底处理器 `SeedWebExceptionHandler`（`@Order(Ordered.LOWEST_PRECEDENCE)`）。业务项目如需拦截持久层异常（如 PG 唯一/外键约束 `DataAccessException`）或领域专属异常，**显式标注中间优先级**：
+  - 已显式包装为 `SeedApiException`（例如 `SeedApiException.serviceUnavailable("...", redisDataAccessEx)`）的异常会优先由 `SeedApiExceptionHandler` 按 503 输出，绝不会被业务 Advice 的 `@ExceptionHandler(DataAccessException.class)` 顺着 `cause` 链劫持退化为 500；
+  - 未包装的原始持久层/业务异常照常进入业务高优先级 Advice，其余标准 MVC 4xx 与未预期异常回落至 `SeedWebExceptionHandler`。
 
 ```java
 @RestControllerAdvice
@@ -154,6 +156,7 @@ seed:
 
 - **`Hs256JwtCodec` / `SessionCookieSupport`**（`cn.seedfire.kit.web.auth.*`）：
   - 基于 Jackson 3 `JsonMapper` 与纯 JDK `HmacSHA256`，校验密钥 `>= 32B`、`alg == "HS256"`、可选 `expectedIssuer`（`iss` 防同域跨服务串用）、秒级精度对齐、超长（>8KB）直接 401 拒绝及无状态 `revokedChecker` 与半程滑动续期 `shouldRenew`；
+  - **401 语义错误码迁移提示**：过期令牌抛出 `401 TOKEN_EXPIRED`、已撤销令牌抛出 `401 TOKEN_REVOKED`、其余非法令牌抛出 `401 UNAUTHORIZED`；若存量前端仅按 `status === 401 && code === 'UNAUTHORIZED'` 触发登出跳转，请同步兼容 `TOKEN_EXPIRED` / `TOKEN_REVOKED` 或在业务认证门面层按需收敛；
   - `SessionCookieSupport` 强制 `HttpOnly=true`、拒绝 `SameSite=None + secure=false`、归一化子路径防串泄漏并校验 RFC 6265 Cookie 值字符集。
 - **开放 API 双向 AK/SK 签名**（`cn.seedfire.kit.web.signature.*`）：
   - 入站继承 `AbstractOpenApiSignatureFilter<P>` 并通过 `FilterRegistrationBean` 限定路径（如 `/open/*`，`setOrder(DEFAULT_FILTER_ORDER)` 晚于 `TraceIdFilter`），内置有界 `CachedBodyHttpServletRequest`（默认 10MB）、验签通过后再记 Nonce 防缓存污染、回调可抛 `SeedApiException` 区分 401/403/503，错误统一输出 5 字段 `ApiResponse`；
@@ -187,7 +190,7 @@ seed:
 
 ### 无状态 Redis 治理基线（`seed-spring-boot-starter-redis`，`v0.5.0`）
 
-- **强制命名空间前缀**：当容器存在 `StringRedisTemplate` 且 `seed.redis.enabled=true` 时，必须显式配置合法的 `seed.redis.key-prefix`（启动期 fail-fast；无 `StringRedisTemplate` 的 `@WebMvcTest` 等切片测试自动优雅退让）。`SeedRedisKeyPrefix.key(...)` 非末段严禁 `:` 防命名空间碰撞，末段允许 `:` 天然兼容 IPv6（如 `login:2001:db8::1`）与复合业务键。
+- **强制命名空间前缀与输入防注入提示**：当容器存在 `StringRedisTemplate` 且 `seed.redis.enabled=true` 时，必须显式配置合法的 `seed.redis.key-prefix`（启动期 fail-fast；无 `StringRedisTemplate` 的 `@WebMvcTest` 等切片测试自动优雅退让）。`SeedRedisKeyPrefix.key(...)` 非末段严禁 `:` 防命名空间碰撞，末段允许 `:` 天然兼容 IPv6（如 `login:2001:db8::1`）与复合业务键；但仍严格拒绝空白、控制字符与 Redis Glob 通配符（`* ? [ ]`），**当 `bucket` / `lockName` 拼接不可信外部输入（如未清洗的 `X-Forwarded-For` 或登录表单 `username`）时，调用方须先做白名单校验或短哈希清洗，避免触发 `IllegalArgumentException` 演变为 500**。
 
 ```yaml
 seed:
@@ -209,7 +212,7 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
     try {
         return replayStore.tryAcquireNonce(appKey, nonce);
     } catch (DataAccessException ex) {
-        throw new SeedApiException(503, CommonErrorCodes.SERVICE_UNAVAILABLE, "Replay store unavailable");
+        throw SeedApiException.serviceUnavailable("Replay store unavailable", ex);
     }
 }
 ```

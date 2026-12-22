@@ -34,6 +34,23 @@ class SeedApiExceptionTest {
         assertThat(internal.httpStatus()).isEqualTo(500);
         assertThat(internal.isServerError()).isTrue();
         assertThat(internal.getCause()).isSameAs(cause);
+
+        SeedApiException unavailable = SeedApiException.serviceUnavailable("Redis unavailable");
+        assertThat(unavailable.httpStatus()).isEqualTo(503);
+        assertThat(unavailable.errorCode()).isEqualTo(CommonErrorCodes.SERVICE_UNAVAILABLE);
+        assertThat(unavailable.isServerError()).isTrue();
+        assertThat(unavailable.getCause()).isNull();
+
+        SeedApiException unavailableWithCause = SeedApiException.serviceUnavailable("Redis down", cause);
+        assertThat(unavailableWithCause.httpStatus()).isEqualTo(503);
+        assertThat(unavailableWithCause.errorCode()).isEqualTo(CommonErrorCodes.SERVICE_UNAVAILABLE);
+        assertThat(unavailableWithCause.getCause()).isSameAs(cause);
+
+        SeedApiException customUnavailable =
+                SeedApiException.serviceUnavailable("AUTH_STORE_UNAVAILABLE", "Auth store down", cause);
+        assertThat(customUnavailable.httpStatus()).isEqualTo(503);
+        assertThat(customUnavailable.errorCode()).isEqualTo("AUTH_STORE_UNAVAILABLE");
+        assertThat(customUnavailable.getCause()).isSameAs(cause);
     }
 
     @Test
@@ -47,7 +64,7 @@ class SeedApiExceptionTest {
         assertThatThrownBy(() -> new SeedApiException(600, "ERR", "out of range"))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // Blank custom errorCode on 4xx factories must fall back to matching 4xx standard code, never INTERNAL_ERROR
+        // Blank custom errorCode on factories must fall back to matching standard code, never wrong code
         assertThat(SeedApiException.unauthorized("   ", "bad").errorCode())
                 .isEqualTo(CommonErrorCodes.UNAUTHORIZED);
         assertThat(SeedApiException.unauthorized(null, "bad").errorCode())
@@ -58,5 +75,9 @@ class SeedApiExceptionTest {
                 .isEqualTo(CommonErrorCodes.CONFLICT);
         assertThat(SeedApiException.tooManyRequests(null, "limited", null).errorCode())
                 .isEqualTo(CommonErrorCodes.TOO_MANY_REQUESTS);
+        assertThat(SeedApiException.serviceUnavailable("   ", "store down", null).errorCode())
+                .isEqualTo(CommonErrorCodes.SERVICE_UNAVAILABLE);
+        assertThat(SeedApiException.serviceUnavailable(null, "store down", null).errorCode())
+                .isEqualTo(CommonErrorCodes.SERVICE_UNAVAILABLE);
     }
 }

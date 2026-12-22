@@ -12,7 +12,10 @@ import java.util.regex.Pattern;
  *   <li>{@link #key(String...)} 的所有段均严禁包含空白字符、控制字符及 Redis Glob 通配符（{@code *}、{@code ?}、{@code [}、{@code ]}）；</li>
  *   <li><b>非末尾路由段</b>（如 {@code lock}/{@code rl}/{@code nonce}/{@code idem} 与业务 {@code scope}）严禁包含 {@code :}，从数学上杜绝跨子命名空间碰撞；</li>
  *   <li><b>末尾自由段</b>（如 {@code bucket}、{@code lockName}、{@code nonce}、{@code idempotencyKey}）允许包含 {@code :}，
- *       天然兼容 IPv6 地址（如 {@code login:2001:db8::1}）与复合业务键（如 {@code pay:order:1001}）。</li>
+ *       天然兼容 IPv6 地址（如 {@code login:2001:db8::1}）与复合业务键（如 {@code pay:order:1001}）；</li>
+ *   <li><b>不可信外部输入清洗提示</b>：末尾段虽允许 {@code :}，但仍严格拒绝空白、控制字符与 Glob 通配符（{@code * ? [ ]}）并抛出
+ *       {@link IllegalArgumentException}；当 {@code bucket}/{@code lockName} 拼接不可信外部输入（如未清洗的
+ *       {@code X-Forwarded-For} 或登录表单 {@code username}）时，调用方须先做白名单校验或短哈希清洗，避免非法输入演变为 500。</li>
  * </ul>
  */
 public final class SeedRedisKeyPrefix {
