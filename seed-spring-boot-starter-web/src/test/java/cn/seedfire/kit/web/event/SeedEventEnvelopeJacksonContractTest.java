@@ -12,8 +12,12 @@ import org.junit.jupiter.api.Test;
 import cn.seedfire.kit.core.event.SeedEventEnvelope;
 import cn.seedfire.kit.core.id.Ulid;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
+import tools.jackson.databind.exc.ValueInstantiationException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -88,7 +92,9 @@ class SeedEventEnvelopeJacksonContractTest {
                 }
                 """.formatted(validEventId);
         assertThatThrownBy(() -> JSON.readValue(missingEventId, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(ValueInstantiationException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("eventId");
 
         // Missing occurredAt MUST fail rather than silently stamping server Instant.now()
         String missingOccurredAt = """
@@ -106,7 +112,9 @@ class SeedEventEnvelopeJacksonContractTest {
                 }
                 """.formatted(validEventId);
         assertThatThrownBy(() -> JSON.readValue(missingOccurredAt, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(ValueInstantiationException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("occurredAt");
 
         // Missing orderingKey MUST fail in strict canonical constructor
         String missingOrderingKey = """
@@ -124,7 +132,9 @@ class SeedEventEnvelopeJacksonContractTest {
                 }
                 """.formatted(validEventId);
         assertThatThrownBy(() -> JSON.readValue(missingOrderingKey, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(ValueInstantiationException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderingKey");
 
         // Missing schemaVersion or schemaVersion > SMALLINT max (32767) MUST fail
         String missingSchemaVersion = """
@@ -142,7 +152,7 @@ class SeedEventEnvelopeJacksonContractTest {
                 }
                 """.formatted(validEventId);
         assertThatThrownBy(() -> JSON.readValue(missingSchemaVersion, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(MismatchedInputException.class);
 
         String overflowSchemaVersion = """
                 {
@@ -160,7 +170,33 @@ class SeedEventEnvelopeJacksonContractTest {
                 }
                 """.formatted(validEventId);
         assertThatThrownBy(() -> JSON.readValue(overflowSchemaVersion, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(ValueInstantiationException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("schemaVersion");
+
+        // Strict hub mapper enabling FAIL_ON_UNKNOWN_PROPERTIES catches misspelled optional fields like deliver_at
+        ObjectMapper strictHubMapper = JsonMapper.builder()
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build();
+        String typoDeliverAt = """
+                {
+                  "eventId": "%s",
+                  "eventType": "pay.order.paid.v1",
+                  "source": "seedpay-backend",
+                  "aggregateType": "PAYMENT_ORDER",
+                  "aggregateId": "PAY-1",
+                  "orderingKey": "PAY-1",
+                  "schemaVersion": 1,
+                  "occurredAt": "2026-12-22T06:50:12Z",
+                  "deliver_at": "2026-12-22T07:00:00Z",
+                  "traceId": "trace-1",
+                  "headers": {},
+                  "payload": {"amountFen": 100}
+                }
+                """.formatted(validEventId);
+        assertThatThrownBy(() -> strictHubMapper.readValue(
+                typoDeliverAt, new TypeReference<SeedEventEnvelope<JsonNode>>() { }))
+                .isInstanceOf(UnrecognizedPropertyException.class);
     }
 
     @Test

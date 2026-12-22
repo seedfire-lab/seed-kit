@@ -17,14 +17,15 @@ import cn.seedfire.kit.core.text.SlugCodes;
  * <ul>
  *   <li><b>构造器严格模式 vs {@link Builder} 默认值分层</b>：
  *       规范紧凑构造器面向入站反序列化与持久化还原，<b>绝不静默自动生成 {@code eventId}、{@code occurredAt} 或回退
- *       {@code orderingKey}</b>，且对 {@code eventId}/{@code eventType}/{@code source} 严禁首尾空白，杜绝生产方漏传或拼错
- *       {@code eventId} 时因静默生成新 ULID 导致全局幂等键失效；业务生产方构造新事件请使用 {@link #builder()} /
- *       {@link #builder(String, String)}，由 {@link Builder#build()} 自动补齐默认 {@code eventId}、{@code orderingKey}、
- *       {@code schemaVersion = 1} 与 {@code occurredAt}；</li>
- *   <li><b>泛型与批量隔离约定</b>：业务生产/消费方使用强类型领域 DTO（如 {@code SeedEventEnvelope<OrderPaidPayload>}）；
+ *       {@code orderingKey}</b>，且对所有标识与文本字段严禁首尾空白与 ISO 控制字符（不做静默 {@code strip()} 改写），杜绝生产方漏传或拼错
+ *       {@code eventId} 时因静默生成新 ULID 导致全局幂等键失效，亦防止 {@code traceId}/{@code aggregateId} 携带换行符引发头注入或轨迹失配；
+ *       业务生产方构造新事件请使用 {@link #builder()} / {@link #builder(String, String)}，由 {@link Builder#build()} 自动补齐默认
+ *       {@code eventId}、{@code orderingKey}、{@code schemaVersion = 1} 与 {@code occurredAt}；</li>
+ *   <li><b>泛型与入站隔离约定</b>：业务生产/消费方使用强类型领域 DTO（如 {@code SeedEventEnvelope<OrderPaidPayload>}）；
  *       中枢与传输层在 Web/Jackson 层使用 {@code SeedEventEnvelope<JsonNode>} 直接透传原生嵌套 JSON，零二次字符串转义。
- *       批量入站接口（如 {@code publish-batch}）如需逐条隔离错误，应先解析为 {@code List<JsonNode>} 再逐条绑定
- *       {@code SeedEventEnvelope}；</li>
+ *       单条（{@code publish}）与批量（{@code publish-batch}）入站接口如需统一输出 {@code REJECTED(INVALID_ENVELOPE)}
+ *       或逐条隔离错误，建议先解析为 {@code JsonNode} / {@code List<JsonNode>} 再显式绑定 {@code SeedEventEnvelope}；
+ *       若入站需防可选字段拼写错误（如 {@code deliverAt} 误写），可在中枢侧 {@code JsonMapper} 开启 {@code FAIL_ON_UNKNOWN_PROPERTIES}；</li>
  *   <li><b>双版本字段语义</b>：{@code eventType} 末尾 {@code .vN} 标识不兼容的大版本事件路由契约，
  *       {@code schemaVersion}（{@code [1, 32767]}，对齐 PostgreSQL {@code SMALLINT}）标识同一事件类型下的载荷结构修订号，
  *       两者允许独立演进；</li>
@@ -112,7 +113,8 @@ public record SeedEventEnvelope<T>(
 
     public SeedEventEnvelope {
         if (eventId == null || !Ulid.isValid(eventId)) {
-            throw new IllegalArgumentException("eventId must be a valid 26-char ULID: " + eventId);
+            throw new IllegalArgumentException(
+                    "eventId must be a valid 26-char ULID (length=" + (eventId == null ? 0 : eventId.length()) + ")");
         }
         eventId = eventId.toUpperCase(Locale.ROOT);
 
@@ -120,17 +122,19 @@ public record SeedEventEnvelope<T>(
                 || !EVENT_TYPE_PATTERN.matcher(eventType).matches()) {
             throw new IllegalArgumentException(
                     "eventType must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2}\\.v[1-9][0-9]*$ (<= "
-                            + MAX_EVENT_TYPE_LENGTH + "): " + eventType);
+                            + MAX_EVENT_TYPE_LENGTH + ", length="
+                            + (eventType == null ? 0 : eventType.length()) + ")");
         }
 
         if (source == null || source.length() > MAX_SOURCE_LENGTH || !SlugCodes.isValid(source)) {
             throw new IllegalArgumentException(
-                    "source must match ^[a-z0-9][a-z0-9_-]{1,63}$ (<= " + MAX_SOURCE_LENGTH + "): " + source);
+                    "source must match ^[a-z0-9][a-z0-9_-]{1,63}$ (<= " + MAX_SOURCE_LENGTH
+                            + ", length=" + (source == null ? 0 : source.length()) + ")");
         }
 
-        aggregateType = requireBoundedText(aggregateType, "aggregateType", MAX_AGGREGATE_TYPE_LENGTH);
-        aggregateId = requireBoundedText(aggregateId, "aggregateId", MAX_AGGREGATE_ID_LENGTH);
-        orderingKey = requireBoundedText(orderingKey, "orderingKey", MAX_ORDERING_KEY_LENGTH);
+        aggregateType = requireStrictBoundedText(aggregateType, "aggregateType", MAX_AGGREGATE_TYPE_LENGTH);
+        aggregateId = requireStrictBoundedText(aggregateId, "aggregateId", MAX_AGGREGATE_ID_LENGTH);
+        orderingKey = requireStrictBoundedText(orderingKey, "orderingKey", MAX_ORDERING_KEY_LENGTH);
 
         if (schemaVersion < 1 || schemaVersion > MAX_SCHEMA_VERSION) {
             throw new IllegalArgumentException(
@@ -141,7 +145,7 @@ public record SeedEventEnvelope<T>(
             throw new IllegalArgumentException("occurredAt must not be null");
         }
 
-        traceId = requireBoundedText(traceId, "traceId", MAX_TRACE_ID_LENGTH);
+        traceId = requireStrictBoundedText(traceId, "traceId", MAX_TRACE_ID_LENGTH);
         headers = freezeHeaders(headers);
 
         if (payload == null) {
@@ -244,16 +248,23 @@ public record SeedEventEnvelope<T>(
                 + ", payload=[REDACTED]]";
     }
 
-    private static String requireBoundedText(String value, String fieldName, int maxLength) {
+    private static String requireStrictBoundedText(String value, String fieldName, int maxLength) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(fieldName + " must not be blank");
         }
-        String stripped = value.strip();
-        if (stripped.length() > maxLength) {
+        if (value.length() > maxLength) {
             throw new IllegalArgumentException(
-                    fieldName + " exceeds max length " + maxLength + ": " + stripped.length());
+                    fieldName + " exceeds max length " + maxLength + ": " + value.length());
         }
-        return stripped;
+        if (Character.isWhitespace(value.charAt(0)) || Character.isWhitespace(value.charAt(value.length() - 1))) {
+            throw new IllegalArgumentException(fieldName + " must not have leading or trailing whitespace");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) {
+                throw new IllegalArgumentException(fieldName + " must not contain ISO control characters");
+            }
+        }
+        return value;
     }
 
     private static Map<String, String> freezeHeaders(Map<String, String> rawHeaders) {

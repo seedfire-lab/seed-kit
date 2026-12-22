@@ -31,10 +31,10 @@ class SeedEventEnvelopeTest {
 
         SeedEventEnvelope.Builder<OrderPaidPayload> builder = SeedEventEnvelope.<OrderPaidPayload>builder(
                         "pay.order.paid.v1", "seedpay-backend")
-                .aggregateType("  PAYMENT_ORDER  ")
-                .aggregateId("  PAY20261221000188  ")
+                .aggregateType("PAYMENT_ORDER")
+                .aggregateId("PAY20261221000188")
                 .orderingKey("   ") // blank orderingKey in Builder falls back to aggregateId
-                .traceId("  01JFV9K2M1A2B3C4D5E6F7G8H9  ")
+                .traceId("01JFV9K2M1A2B3C4D5E6F7G8H9")
                 .headers(rawHeaders)
                 .payload(payload);
 
@@ -99,13 +99,48 @@ class SeedEventEnvelopeTest {
                 validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "   ", 1, now, null, "T1", Map.of(), "ok"))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        // Leading/trailing whitespace in eventType or source MUST NOT be silently stripped
+        // Leading/trailing whitespace or control chars in any identifier/text field MUST be rejected (no silent strip)
         assertThatThrownBy(() -> new SeedEventEnvelope<>(
                 validId, " pay.order.paid.v1 ", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(" pay.order.paid.v1 "));
         assertThatThrownBy(() -> new SeedEventEnvelope<>(
                 validId, "pay.order.paid.v1", " seedpay ", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain(" seedpay "));
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", " ORDER ", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", " O1 ", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", " O1 ", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, " T1 ", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Control chars (\r, \n, \t, \0) in traceId / aggregateType / aggregateId / orderingKey MUST be rejected
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1\r\nX-Inject: 1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER\nBAD", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1\tTAB", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                validId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1\0NUL", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Oversized malformed eventId must NOT be echoed raw into exception message (anti log-flood/injection)
+        String maliciousEventId = "BAD\n" + "X".repeat(500);
+        assertThatThrownBy(() -> new SeedEventEnvelope<>(
+                maliciousEventId, "pay.order.paid.v1", "seedpay", "ORDER", "O1", "O1", 1, now, null, "T1", Map.of(), "ok"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("XXXXX").doesNotContain("\n"));
     }
 
     @Test
