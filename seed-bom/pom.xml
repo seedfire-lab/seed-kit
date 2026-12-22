@@ -38,6 +38,11 @@
                 <artifactId>seed-spring-boot-starter-webflux</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>cn.seedfire</groupId>
+                <artifactId>seed-spring-boot-starter-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>

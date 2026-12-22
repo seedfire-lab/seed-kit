@@ -103,6 +103,7 @@ class SeedWebResponseAndExceptionTest {
                 .withClassLoader(new FilteredClassLoader("jakarta.validation"))
                 .run(context -> {
                     assertThat(context).hasSingleBean(SeedResponseBodyAdvice.class);
+                    assertThat(context).hasSingleBean(SeedApiExceptionHandler.class);
                     assertThat(context).hasSingleBean(SeedWebExceptionHandler.class);
                     assertThat(context).doesNotHaveBean(ConstraintViolationExtractor.class);
                 });
@@ -113,6 +114,7 @@ class SeedWebResponseAndExceptionTest {
                         "seed.web.exception.enabled=false")
                 .run(context -> {
                     assertThat(context).doesNotHaveBean(SeedResponseBodyAdvice.class);
+                    assertThat(context).doesNotHaveBean(SeedApiExceptionHandler.class);
                     assertThat(context).doesNotHaveBean(SeedWebExceptionHandler.class);
                 });
     }
@@ -288,6 +290,11 @@ class SeedWebResponseAndExceptionTest {
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.INTERNAL_ERROR))
                             .andExpect(jsonPath("$.message").value(SeedWebExceptionProperties.DEFAULT_INTERNAL_ERROR_MESSAGE));
 
+                    mockMvc.perform(get("/demo/status-503"))
+                            .andExpect(status().isServiceUnavailable())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.SERVICE_UNAVAILABLE))
+                            .andExpect(jsonPath("$.message").value(SeedWebExceptionProperties.DEFAULT_INTERNAL_ERROR_MESSAGE));
+
                     // 8. CryptoException -> 500 CRYPTO_ERROR；IllegalArgumentException 默认不映 400（落 500）
                     mockMvc.perform(get("/demo/crypto-err"))
                             .andExpect(status().isInternalServerError())
@@ -303,6 +310,43 @@ class SeedWebResponseAndExceptionTest {
                     mockMvc.perform(get("/demo/custom-biz"))
                             .andExpect(status().isConflict())
                             .andExpect(jsonPath("$.code").value("CUSTOM_BIZ_CONFLICT"));
+                });
+    }
+
+    @Test
+    void seedApiException503WrappingDataAccessCauseIsNotHijackedByHighPrecedenceBusinessAdvice() {
+        fullContextRunner
+                .withUserConfiguration(DemoController.class, SimulatedDataAccessBusinessAdvice.class)
+                .run(context -> {
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class))
+                            .build();
+
+                    // 1. 包装了底层 DataAccessException 的 503 SeedApiException 必须命中 SeedApiExceptionHandler 返回 503，绝不被业务 Advice 劫持成 500
+                    mockMvc.perform(get("/demo/api-503-wrapping-data-access")
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-503-wrap"))
+                            .andExpect(status().isServiceUnavailable())
+                            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.SERVICE_UNAVAILABLE))
+                            .andExpect(jsonPath("$.message").value("Redis auth store unavailable"))
+                            .andExpect(jsonPath("$.data").doesNotExist())
+                            .andExpect(jsonPath("$.traceId").value("trace-503-wrap"));
+
+                    // 2. 带 detail 与底层 DataAccessException cause 的自定义 503 同样返回 503 且 5xx 不泄漏 detail
+                    mockMvc.perform(get("/demo/api-503-custom-with-detail-and-cause")
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-503-detail"))
+                            .andExpect(status().isServiceUnavailable())
+                            .andExpect(jsonPath("$.code").value("AUTH_STORE_UNAVAILABLE"))
+                            .andExpect(jsonPath("$.message").value("Auth store unavailable"))
+                            .andExpect(jsonPath("$.data").doesNotExist())
+                            .andExpect(jsonPath("$.traceId").value("trace-503-detail"));
+
+                    // 3. 普通未包装的底层 DataAccessException 仍正常落入业务 @Order(HIGHEST_PRECEDENCE + 10) Advice
+                    mockMvc.perform(get("/demo/raw-data-access")
+                                    .header(TraceIds.HEADER_TRACE_ID, "trace-raw-da"))
+                            .andExpect(status().isInternalServerError())
+                            .andExpect(jsonPath("$.code").value("BIZ_DATA_ACCESS_ERROR"))
+                            .andExpect(jsonPath("$.traceId").value("trace-raw-da"));
                 });
     }
 
@@ -342,6 +386,30 @@ class SeedWebResponseAndExceptionTest {
     static class CustomBizException extends RuntimeException {
         CustomBizException(String message) {
             super(message);
+        }
+    }
+
+    static class SimulatedDataAccessException extends RuntimeException {
+        SimulatedDataAccessException(String message) {
+            super(message);
+        }
+    }
+
+    static class SimulatedDataRetrievalFailureException extends SimulatedDataAccessException {
+        SimulatedDataRetrievalFailureException(String message) {
+            super(message);
+        }
+    }
+
+    @RestControllerAdvice
+    @Order(Ordered.HIGHEST_PRECEDENCE + 10)
+    static class SimulatedDataAccessBusinessAdvice {
+
+        @ExceptionHandler(SimulatedDataAccessException.class)
+        ResponseEntity<ApiResponse<Void>> handleDataAccess(SimulatedDataAccessException ex) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(ApiResponse.error("BIZ_DATA_ACCESS_ERROR", ex.getMessage(), MDC.get(TraceIds.MDC_TRACE_ID)));
         }
     }
 
@@ -460,6 +528,33 @@ class SeedWebResponseAndExceptionTest {
         @GetMapping("/demo/status-502")
         ApiResponse<Void> status502() {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Secret upstream host 10.0.0.1");
+        }
+
+        @GetMapping("/demo/status-503")
+        ApiResponse<Void> status503() {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Secret redis host 10.0.0.2");
+        }
+
+        @GetMapping("/demo/api-503-wrapping-data-access")
+        ApiResponse<Void> api503WrappingDataAccess() {
+            throw SeedApiException.serviceUnavailable(
+                    "Redis auth store unavailable",
+                    new SimulatedDataRetrievalFailureException("redis down"));
+        }
+
+        @GetMapping("/demo/api-503-custom-with-detail-and-cause")
+        ApiResponse<Void> api503CustomWithDetailAndCause() {
+            throw new SeedApiException(
+                    503,
+                    "AUTH_STORE_UNAVAILABLE",
+                    "Auth store unavailable",
+                    Map.of("internalHost", "10.0.0.9"),
+                    new SimulatedDataRetrievalFailureException("redis down"));
+        }
+
+        @GetMapping("/demo/raw-data-access")
+        ApiResponse<Void> rawDataAccess() {
+            throw new SimulatedDataRetrievalFailureException("pg constraint violation");
         }
 
         @GetMapping("/demo/crypto-err")

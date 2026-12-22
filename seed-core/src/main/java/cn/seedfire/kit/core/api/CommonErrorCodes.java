@@ -47,6 +47,9 @@ public final class CommonErrorCodes {
     /** 服务端加解密、签名或密钥环操作失败。 */
     public static final String CRYPTO_ERROR = "CRYPTO_ERROR";
 
+    /** 依赖的下游服务、缓存或存储暂时不可用。 */
+    public static final String SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE";
+
     /** 未预期系统内部异常。 */
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 
