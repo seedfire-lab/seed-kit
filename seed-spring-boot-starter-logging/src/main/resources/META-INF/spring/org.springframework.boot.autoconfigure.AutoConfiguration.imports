@@ -1,2 +1,3 @@
 cn.seedfire.kit.logging.SeedLoggingAutoConfiguration
 cn.seedfire.kit.logging.audit.SeedAuditAutoConfiguration
+cn.seedfire.kit.logging.methodlog.SeedMethodLogAutoConfiguration
