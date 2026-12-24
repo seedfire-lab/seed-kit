@@ -3,7 +3,9 @@ package cn.seedfire.kit.core.id;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Locale;
 import java.util.Random;
+import java.util.UUID;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -93,5 +95,43 @@ class UlidTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Ulid.extractTimestamp("invalid"))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("ULID 与 UUID 1000 组随机往返无损一致且保持时间戳与排序序")
+    void uuidRoundTrip() {
+        for (int i = 0; i < 1000; i++) {
+            String original = Ulid.next();
+            UUID uuid = Ulid.toUuid(original);
+            String restored = Ulid.fromUuid(uuid);
+
+            assertThat(restored).isEqualTo(original);
+            assertThat(Ulid.extractTimestamp(restored)).isEqualTo(Ulid.extractTimestamp(original));
+            assertThat(Ulid.toUuid(original.toLowerCase(Locale.ROOT))).isEqualTo(uuid);
+        }
+
+        // 验证大端序位布局：01ARZ3NDEKTSV4RRFFQ69G5FAV 的前 48 位即 1_469_922_850_259L
+        String known = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        UUID knownUuid = Ulid.toUuid(known);
+        assertThat(knownUuid.getMostSignificantBits() >>> 16).isEqualTo(1_469_922_850_259L);
+        assertThat(Ulid.fromUuid(knownUuid)).isEqualTo(known);
+
+        // 边界极值（全 0 与全 1）
+        UUID minUuid = new UUID(0L, 0L);
+        UUID maxUuid = new UUID(-1L, -1L);
+        assertThat(Ulid.toUuid(Ulid.fromUuid(minUuid))).isEqualTo(minUuid);
+        assertThat(Ulid.toUuid(Ulid.fromUuid(maxUuid))).isEqualTo(maxUuid);
+        assertThat(Ulid.extractTimestamp(Ulid.fromUuid(maxUuid))).isEqualTo(Ulid.MAX_TIMESTAMP);
+    }
+
+    @Test
+    @DisplayName("toUuid 与 fromUuid 空值与非法输入契约")
+    void uuidNullAndInvalidContracts() {
+        assertThatThrownBy(() -> Ulid.toUuid(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Ulid.toUuid("not-a-valid-ulid"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Ulid.fromUuid(null))
+                .isInstanceOf(NullPointerException.class);
     }
 }
