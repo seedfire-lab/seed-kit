@@ -30,24 +30,26 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.module.SimpleModule;
 
 /**
- * 方法入参与返回值安全格式化器。
+ * 方法入参与返回值安全格式化器（包私有内部实现）。
  *
  * <p>核心护栏：
  * <ul>
  *   <li>自动跳过二进制流、Web 容器对象与响应式流并输出 {@code <omitted:SimpleName>}，零 Servlet/WebFlux 编译依赖；</li>
- *   <li>对 {@link SecretValue}（含嵌套字段）固定输出 {@code [REDACTED]}；</li>
+ *   <li>对 {@link SecretValue}（含嵌套字段）固定输出 {@code [REDACTED]}，对 DTO 内嵌 {@code byte[]}/{@link ByteBuffer}
+ *       注册专用占位序列化器避免 Base64 全量内存分配；</li>
  *   <li>类路径存在 Jackson 3 时通过按需加载的内部静态类构建独立轻量 {@code JsonMapper}，无 Jackson 时无缝降级；</li>
- *   <li>入参采用 {@code paramName=value, ...} 格式并统一经 {@link LogMessageSanitizer#sanitizeAndTruncateUtf8(String, int)} 脱敏截断。</li>
+ *   <li>对 C0 控制字符（含 {@code \r}/{@code \n}/{@code \u001B}/{@code \u0000}）与 {@code 0x7F} 做单行转义防日志注入，
+ *       超大字符串提前截停，并统一经 {@link LogMessageSanitizer#sanitizeAndTruncateUtf8(String, int)} 脱敏截断。</li>
  * </ul>
- *
- * @since 0.5.1
  */
-public final class LogPayloadFormatter {
+final class LogPayloadFormatter {
 
     private static final String REDACTED = "[REDACTED]";
+    private static final String JACKSON_MAPPER_CLASS = "tools.jackson.databind.json.JsonMapper";
+    /** 预截断额外预留字节窗口（严格小于 {@link LogMessageSanitizer} 的 512B 窗口，确保闭合引号不会被二次预截断切掉）。 */
+    private static final int PRE_TRUNCATE_LOOKAHEAD_BYTES = 384;
 
-    private static final boolean JACKSON_PRESENT = ClassUtils.isPresent(
-            "tools.jackson.databind.json.JsonMapper", LogPayloadFormatter.class.getClassLoader());
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private static final Set<String> OMITTED_TYPE_NAMES = Set.of(
             "org.springframework.web.multipart.MultipartFile",
@@ -75,50 +77,63 @@ public final class LogPayloadFormatter {
     private final boolean useJackson;                                 // 是否启用可选 Jackson 3 序列化
     private volatile LogMessageSanitizer cachedSanitizer;             // 首次解析后缓存的脱敏器实例
 
-    /** 使用默认 {@link LogMessageSanitizer#defaults()} 与自动检测的 Jackson 3 能力构造格式化器。 */
-    public LogPayloadFormatter() {
-        this(LogMessageSanitizer.defaults());
+    LogPayloadFormatter() {
+        this(LogMessageSanitizer::defaults, true, ClassUtils.getDefaultClassLoader());
     }
 
-    /** 使用指定 {@link LogMessageSanitizer} 构造格式化器。 */
-    public LogPayloadFormatter(LogMessageSanitizer sanitizer) {
+    LogPayloadFormatter(LogMessageSanitizer sanitizer) {
         Objects.requireNonNull(sanitizer, "sanitizer must not be null");
         this.sanitizerSupplier = () -> sanitizer;
         this.cachedSanitizer = sanitizer;
-        this.useJackson = JACKSON_PRESENT;
+        this.useJackson = isJacksonAvailable(ClassUtils.getDefaultClassLoader());
     }
 
     LogPayloadFormatter(Supplier<LogMessageSanitizer> sanitizerSupplier, boolean enableJackson) {
+        this(sanitizerSupplier, enableJackson, ClassUtils.getDefaultClassLoader());
+    }
+
+    LogPayloadFormatter(Supplier<LogMessageSanitizer> sanitizerSupplier, boolean enableJackson, ClassLoader classLoader) {
         this.sanitizerSupplier = Objects.requireNonNull(sanitizerSupplier, "sanitizerSupplier must not be null");
-        this.useJackson = enableJackson && JACKSON_PRESENT;
+        this.useJackson = enableJackson && isJacksonAvailable(classLoader);
     }
 
     /** 将方法入参数组格式化为单行脱敏且总字节受控的 {@code name=value, ...} 文本。 */
-    public String formatArgs(String[] paramNames, Object[] args, boolean[] ignoredParams, int maxBytes) {
+    String formatArgs(String[] paramNames, Object[] args, boolean[] ignoredParams, int maxBytes) {
         if (args == null || args.length == 0) {
             return "";
         }
+        int preLimitBytes = computePreLimitBytes(maxBytes);
         StringBuilder builder = new StringBuilder(Math.min(maxBytes, 256));
+        int approximateBytes = 0;
         for (int i = 0; i < args.length; i++) {
+            if (approximateBytes >= preLimitBytes) {
+                break;
+            }
             if (i > 0) {
                 builder.append(", ");
+                approximateBytes += 2;
             }
             String paramName = (paramNames != null && i < paramNames.length && paramNames[i] != null)
                     ? paramNames[i]
                     : ("arg" + i);
             builder.append(paramName).append('=');
+            approximateBytes += utf8Length(paramName) + 1;
             if (ignoredParams != null && i < ignoredParams.length && ignoredParams[i]) {
                 builder.append("<ignored>");
+                approximateBytes += 9;
             } else {
-                builder.append(formatSingleValue(args[i]));
+                int remainingBudget = Math.max(16, preLimitBytes - approximateBytes);
+                String formattedValue = formatSingleValue(args[i], remainingBudget);
+                builder.append(formattedValue);
+                approximateBytes += utf8Length(formattedValue);
             }
         }
         return sanitizeSingleLine(builder.toString(), maxBytes);
     }
 
     /** 将方法返回值格式化为单行脱敏且字节受控的文本。 */
-    public String formatResult(Object result, int maxBytes) {
-        return sanitizeSingleLine(formatSingleValue(result), maxBytes);
+    String formatResult(Object result, int maxBytes) {
+        return sanitizeSingleLine(formatSingleValue(result, computePreLimitBytes(maxBytes)), maxBytes);
     }
 
     /** 判断指定对象类型是否属于应跳过序列化的流/容器类型。 */
@@ -126,7 +141,12 @@ public final class LogPayloadFormatter {
         return type != null && OMITTED_CLASS_CACHE.get(type);
     }
 
-    private String formatSingleValue(Object value) {
+    /** 返回当前实例是否启用了 Jackson 3 序列化（便于隔离单测验证）。 */
+    boolean isJacksonEnabled() {
+        return useJackson;
+    }
+
+    private String formatSingleValue(Object value, int maxExpandedChars) {
         if (value == null) {
             return "null";
         }
@@ -138,7 +158,7 @@ public final class LogPayloadFormatter {
             return "<omitted:" + valueClass.getSimpleName() + ">";
         }
         if (value instanceof CharSequence charSequence) {
-            return quoteString(charSequence.toString());
+            return quoteString(charSequence, maxExpandedChars);
         }
         if (value instanceof Number
                 || value instanceof Boolean
@@ -159,7 +179,7 @@ public final class LogPayloadFormatter {
     }
 
     private String sanitizeSingleLine(String rawText, int maxBytes) {
-        String singleLine = escapeLineBreaks(rawText);
+        String singleLine = escapeControlChars(rawText);
         return resolveSanitizer().sanitizeAndTruncateUtf8(singleLine, maxBytes);
     }
 
@@ -176,6 +196,17 @@ public final class LogPayloadFormatter {
         return resolved;
     }
 
+    private static boolean isJacksonAvailable(ClassLoader classLoader) {
+        ClassLoader effective = classLoader != null ? classLoader : ClassUtils.getDefaultClassLoader();
+        return ClassUtils.isPresent(JACKSON_MAPPER_CLASS, effective);
+    }
+
+    private static int computePreLimitBytes(int maxBytes) {
+        return maxBytes <= Integer.MAX_VALUE - PRE_TRUNCATE_LOOKAHEAD_BYTES
+                ? maxBytes + PRE_TRUNCATE_LOOKAHEAD_BYTES
+                : Integer.MAX_VALUE;
+    }
+
     private static String safeToString(Object value) {
         try {
             return Objects.toString(value);
@@ -184,39 +215,105 @@ public final class LogPayloadFormatter {
         }
     }
 
-    private static String quoteString(String text) {
-        StringBuilder quoted = new StringBuilder(text.length() + 2);
+    private static String quoteString(CharSequence text, int maxUtf8Bytes) {
+        int limitBytes = Math.max(16, maxUtf8Bytes);
+        int textLength = text.length();
+        StringBuilder quoted = new StringBuilder(Math.min(textLength, limitBytes) + 2);
         quoted.append('"');
-        for (int i = 0; i < text.length(); i++) {
+        int usedBytes = 2; // 预先扣除首尾双引号的 2 字节，确保总 UTF-8 字节严格 <= limitBytes
+        for (int i = 0; i < textLength; i++) {
             char c = text.charAt(i);
-            switch (c) {
-                case '"' -> quoted.append("\\\"");
-                case '\\' -> quoted.append("\\\\");
-                case '\r' -> quoted.append("\\r");
-                case '\n' -> quoted.append("\\n");
-                default -> quoted.append(c);
+            if (Character.isHighSurrogate(c) && i + 1 < textLength) {
+                if (usedBytes + 4 > limitBytes) {
+                    break;
+                }
+                quoted.append(c).append(text.charAt(++i));
+                usedBytes += 4;
+                continue;
             }
+            int charBytes = escapedUtf8Bytes(c, true);
+            if (usedBytes + charBytes > limitBytes) {
+                break;
+            }
+            appendEscapedChar(quoted, c, true);
+            usedBytes += charBytes;
         }
+        // 即使预截断也必须闭合双引号，确保 LogMessageSanitizer 对超长带空格 password="..." 仍完整匹配脱敏
         quoted.append('"');
         return quoted.toString();
     }
 
-    private static String escapeLineBreaks(String text) {
-        if (text.indexOf('\n') < 0 && text.indexOf('\r') < 0) {
-            return text;
+    private static int escapedUtf8Bytes(char c, boolean escapeQuoteAndBackslash) {
+        if ((escapeQuoteAndBackslash && (c == '"' || c == '\\')) || c == '\r' || c == '\n' || c == '\t') {
+            return 2;
         }
-        StringBuilder escaped = new StringBuilder(text.length() + 8);
-        for (int i = 0; i < text.length(); i++) {
+        if (c < 0x20 || c == 0x7F) {
+            return 6; // \\u00XX
+        }
+        if (c < 0x80) {
+            return 1;
+        }
+        return c < 0x800 ? 2 : 3;
+    }
+
+    private static int utf8Length(CharSequence text) {
+        int bytes = 0;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
-            if (c == '\r') {
-                escaped.append("\\r");
-            } else if (c == '\n') {
-                escaped.append("\\n");
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < len) {
+                bytes += 4;
+                i++;
             } else {
-                escaped.append(c);
+                bytes += 3;
             }
         }
+        return bytes;
+    }
+
+    private static String escapeControlChars(String text) {
+        int len = text.length();
+        int firstControl = -1;
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                firstControl = i;
+                break;
+            }
+        }
+        if (firstControl < 0) {
+            return text;
+        }
+        StringBuilder escaped = new StringBuilder(len + 16);
+        escaped.append(text, 0, firstControl);
+        for (int i = firstControl; i < len; i++) {
+            appendEscapedChar(escaped, text.charAt(i), false);
+        }
         return escaped.toString();
+    }
+
+    private static void appendEscapedChar(StringBuilder target, char c, boolean escapeQuoteAndBackslash) {
+        if (escapeQuoteAndBackslash && c == '"') {
+            target.append("\\\"");
+        } else if (escapeQuoteAndBackslash && c == '\\') {
+            target.append("\\\\");
+        } else if (c == '\r') {
+            target.append("\\r");
+        } else if (c == '\n') {
+            target.append("\\n");
+        } else if (c == '\t') {
+            target.append("\\t");
+        } else if (c < 0x20 || c == 0x7F) {
+            target.append("\\u00")
+                    .append(HEX_DIGITS[(c >>> 4) & 0x0F])
+                    .append(HEX_DIGITS[c & 0x0F]);
+        } else {
+            target.append(c);
+        }
     }
 
     private static boolean isOmittedType(Class<?> type) {
@@ -269,17 +366,31 @@ public final class LogPayloadFormatter {
         private static final JsonMapper MAPPER = buildMapper();
 
         private static JsonMapper buildMapper() {
-            SimpleModule secretValueModule = new SimpleModule("SeedMethodLogSecretValueModule");
-            secretValueModule.addSerializer(SecretValue.class, new ValueSerializer<>() {
+            SimpleModule safeLogModule = new SimpleModule("SeedMethodLogSafeModule");
+            safeLogModule.addSerializer(SecretValue.class, new ValueSerializer<>() {
                 @Override
                 public void serialize(SecretValue value, JsonGenerator gen, SerializationContext ctxt)
                         throws JacksonException {
                     gen.writeString(REDACTED);
                 }
             });
+            safeLogModule.addSerializer(byte[].class, new ValueSerializer<>() {
+                @Override
+                public void serialize(byte[] value, JsonGenerator gen, SerializationContext ctxt)
+                        throws JacksonException {
+                    gen.writeString("<omitted:byte[]>");
+                }
+            });
+            safeLogModule.addSerializer(ByteBuffer.class, new ValueSerializer<>() {
+                @Override
+                public void serialize(ByteBuffer value, JsonGenerator gen, SerializationContext ctxt)
+                        throws JacksonException {
+                    gen.writeString("<omitted:ByteBuffer>");
+                }
+            });
             return JsonMapper.builder()
                     .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS)
-                    .addModule(secretValueModule)
+                    .addModule(safeLogModule)
                     .build();
         }
 

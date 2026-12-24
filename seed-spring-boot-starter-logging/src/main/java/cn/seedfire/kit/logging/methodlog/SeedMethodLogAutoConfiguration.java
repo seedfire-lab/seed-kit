@@ -12,7 +12,6 @@ import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -20,6 +19,7 @@ import org.springframework.context.annotation.ImportBeanDefinitionRegistrar;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.core.io.ResourceLoader;
 import org.springframework.core.type.AnnotationMetadata;
 
 import cn.seedfire.kit.core.security.LogMessageSanitizer;
@@ -32,9 +32,9 @@ import cn.seedfire.kit.logging.SeedLoggingAutoConfiguration;
  * <ul>
  *   <li>通过 {@link AopConfigUtils#registerAutoProxyCreatorIfNecessary(BeanDefinitionRegistry)} 启用原生 Spring AOP，
  *       严禁调用 {@code forceAutoProxyCreatorToUseClassProxying} 劫持宿主代理策略；</li>
- *   <li>装配类与 {@link Advisor} 均标注 {@link BeanDefinition#ROLE_INFRASTRUCTURE}，且通过 {@link Environment} 绑定配置、
- *       通过 {@link ObjectProvider} 延迟解析 {@link LogMessageSanitizer}，避免在 {@code BeanPostProcessor} 注册期
- *       提前实例化任何普通 Bean 触发 {@code not eligible for auto-proxying} 警告；</li>
+ *   <li>装配类与 {@link Advisor} 均标注 {@link BeanDefinition#ROLE_INFRASTRUCTURE}，仅通过 {@link Binder} 单一路径
+ *       绑定并校验 {@link SeedMethodLogProperties}，通过 {@link ObjectProvider} 延迟解析 {@link LogMessageSanitizer}，
+ *       避免容器内悬空未校验配置 Bean，也彻底消除 {@code not eligible for auto-proxying} 警告；</li>
  *   <li>当 {@code seed.logging.enabled=false} 时仍可独立开启，缺省自动回退至 {@link LogMessageSanitizer#defaults()}。</li>
  * </ul>
  *
@@ -42,7 +42,6 @@ import cn.seedfire.kit.logging.SeedLoggingAutoConfiguration;
  */
 @AutoConfiguration(after = SeedLoggingAutoConfiguration.class)
 @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-@EnableConfigurationProperties(SeedMethodLogProperties.class)
 @ConditionalOnProperty(prefix = "seed.logging.method-log", name = "enabled", havingValue = "true")
 @Import(SeedMethodLogAutoConfiguration.AutoProxyCreatorRegistrar.class)
 public class SeedMethodLogAutoConfiguration {
@@ -55,6 +54,7 @@ public class SeedMethodLogAutoConfiguration {
     @ConditionalOnMissingBean(name = "seedMethodLogAdvisor")
     public Advisor seedMethodLogAdvisor(
             Environment environment,
+            ResourceLoader resourceLoader,
             ObjectProvider<LogMessageSanitizer> sanitizerProvider) {
         SeedMethodLogProperties properties = Binder.get(environment)
                 .bind("seed.logging.method-log", SeedMethodLogProperties.class)
@@ -64,7 +64,8 @@ public class SeedMethodLogAutoConfiguration {
         MethodLogMetadataResolver metadataResolver = new MethodLogMetadataResolver(properties);
         LogPayloadFormatter payloadFormatter = new LogPayloadFormatter(
                 () -> sanitizerProvider.getIfAvailable(LogMessageSanitizer::defaults),
-                true);
+                true,
+                resourceLoader.getClassLoader());
         SeedMethodLogInterceptor interceptor = new SeedMethodLogInterceptor(
                 metadataResolver,
                 payloadFormatter,

@@ -5,8 +5,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * 轻量方法与接口日志切面配置属性（前缀 {@code seed.logging.method-log}）。
  *
- * <p>默认关闭（{@code enabled=false}）以保障存量服务零侵入；仅在开启时由自动装配执行启动期集中校验（fail-fast），
- * 独立于 {@link cn.seedfire.kit.logging.SeedLoggingProperties} 避免干扰容器初始化前的日志系统绑定。
+ * <p>默认关闭（{@code enabled=false}）以保障存量服务零侵入；仅在开启时由 {@link SeedMethodLogAutoConfiguration}
+ * 通过 Spring Boot {@code Binder} 单一路径绑定并执行 {@link #validate()} 启动期集中校验（不在容器中额外注册未校验 Bean），
+ * 且独立于 {@link cn.seedfire.kit.logging.SeedLoggingProperties} 避免干扰容器初始化前的日志系统绑定。
  *
  * @since 0.5.1
  */

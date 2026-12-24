@@ -34,8 +34,8 @@ public final class Streams {
     /**
      * 按指定属性提取器对集合去重，严格保留每个键首次出现的元素顺序并返回不可变列表。
      *
-     * <p>支持 {@code keyExtractor} 返回 {@code null}（多个 {@code null} 键仅保留首个元素），
-     * 也安全兼容集合中包含 {@code null} 元素。
+     * <p>支持 {@code keyExtractor} 返回 {@code null}（多个 {@code null} 键仅保留首个元素）；
+     * 也安全兼容集合中包含 {@code null} 元素（此时需 {@code keyExtractor} 自身容忍 {@code null} 入参）。
      *
      * @param collection   原始集合（{@code null} 或空集合返回 {@link List#of()}）
      * @param keyExtractor 去重键提取器（非 {@code null}）

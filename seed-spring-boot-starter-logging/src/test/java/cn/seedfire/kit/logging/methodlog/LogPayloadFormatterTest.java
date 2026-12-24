@@ -14,6 +14,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.validation.BeanPropertyBindingResult;
 
@@ -134,6 +135,57 @@ class LogPayloadFormatterTest {
                 64);
         assertThat(bounded.getBytes(StandardCharsets.UTF_8).length).isLessThanOrEqualTo(64);
         assertThat(bounded).doesNotContain("13987654321");
+    }
+
+    @Test
+    @DisplayName("DTO 嵌套 byte[] / ByteBuffer 占位保护、C0 控制字符转义、超长密码预截断脱敏与无 Jackson 类加载隔离")
+    void protectsNestedBinaryEscapesControlsPreTruncatesAndIsolatesJackson() {
+        LogPayloadFormatter formatter = new LogPayloadFormatter();
+
+        // 1) DTO 嵌套 byte[] 与 ByteBuffer 不触发 Base64 全量分配
+        BinaryHolderDto dto = new BinaryHolderDto("doc-1", new byte[4096], ByteBuffer.allocate(1024));
+        String dtoResult = formatter.formatResult(dto, 512);
+        assertThat(dtoResult)
+                .contains("\"doc-1\"")
+                .contains("\"<omitted:byte[]>\"")
+                .contains("\"<omitted:ByteBuffer>\"")
+                .doesNotContain("AAAA");
+
+        // 2) C0 控制字符（含 ANSI ESC \u001B、NUL \u0000、DEL \u007F、\t）全部安全转义
+        String ansiPayload = formatter.formatArgs(
+                new String[]{"msg"},
+                new Object[]{"hello\u001B[31mred\u0000\t\u007F"},
+                new boolean[]{false},
+                256);
+        assertThat(ansiPayload)
+                .contains("\\u001b[31mred\\u0000\\t\\u007f")
+                .doesNotContain("\u001B")
+                .doesNotContain("\u0000")
+                .doesNotContain("\u007F");
+
+        // 3) 超大字符串预截断左移，同时闭合引号确保超长含空格 password 依然被完整脱敏
+        String hugePassword = "secret word " + "x".repeat(20_000);
+        String maskedHuge = formatter.formatArgs(
+                new String[]{"password", "tail"},
+                new Object[]{hugePassword, "should-not-matter"},
+                new boolean[]{false, false},
+                128);
+        assertThat(maskedHuge)
+                .startsWith("password=***")
+                .doesNotContain("secret word");
+
+        // 4) FilteredClassLoader("tools.jackson") 真实无 Jackson 类路径隔离，不触发 NoClassDefFoundError
+        ClassLoader noJacksonLoader = new FilteredClassLoader("tools.jackson");
+        LogPayloadFormatter isolatedFormatter = new LogPayloadFormatter(LogMessageSanitizer::defaults, true, noJacksonLoader);
+        assertThat(isolatedFormatter.isJacksonEnabled()).isFalse();
+        assertThat(isolatedFormatter.formatResult(dto, 256)).contains("BinaryHolderDto");
+    }
+
+    private record BinaryHolderDto(
+            String id,            // 文档 ID
+            byte[] content,       // 嵌套字节数组
+            ByteBuffer buffer     // 嵌套字节缓冲区
+    ) {
     }
 
     private record SamplePayload(

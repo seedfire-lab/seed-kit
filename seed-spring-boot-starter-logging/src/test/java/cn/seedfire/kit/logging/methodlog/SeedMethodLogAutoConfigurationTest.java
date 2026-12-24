@@ -10,12 +10,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.Advisor;
+import org.springframework.aop.config.AopConfigUtils;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.ImportBeanDefinitionRegistrar;
 import org.springframework.core.task.TaskDecorator;
+import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.ClassUtils;
 
@@ -35,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * {@link SeedMethodLogAutoConfiguration} 自动装配与代理兼容性验收测试。
  */
-class SeedMethodLogAutoConfigurationTest {
+public class SeedMethodLogAutoConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
@@ -129,6 +135,107 @@ class SeedMethodLogAutoConfigurationTest {
             implALogger.detachAppender(appenderA);
             implBLogger.detachAppender(appenderB);
         }
+    }
+
+    @Test
+    @DisplayName("补充验收 1（P1-1）：默认 CGLIB（proxy-target-class=true）下，接口方法/参数级 @LogMethod 与 @LogIgnore 双侧生效")
+    void cglibProxySupportsInterfaceAnnotationsAndIgnoredParameters() {
+        Logger implALogger = attachDebugLogger(DualApiImplA.class);
+        Logger implBLogger = attachDebugLogger(DualApiImplB.class);
+        ListAppender<ILoggingEvent> appenderA = startAppender(implALogger);
+        ListAppender<ILoggingEvent> appenderB = startAppender(implBLogger);
+        try {
+            contextRunner
+                    .withUserConfiguration(ForceCglibConfiguration.class, DualImplConfiguration.class)
+                    .withPropertyValues("seed.logging.method-log.enabled=true")
+                    .run(context -> {
+                        DualApi apiA = context.getBean("dualApiA", DualApi.class);
+                        DualApi apiB = context.getBean("dualApiB", DualApi.class);
+
+                        assertThat(AopUtils.isCglibProxy(apiA)).isTrue();
+                        assertThat(AopUtils.isCglibProxy(apiB)).isTrue();
+
+                        // 实现类 B 无任何方法注解，仍能通过接口 @LogMethod(DEBUG) 命中并按接口参数级 @LogIgnore 屏蔽 ifaceSecret
+                        assertThat(apiB.handle("cglib-b", "iface-secret-b", "impl-arg-b")).isEqualTo("B:cglib-b");
+                        assertThat(appenderB.list).hasSize(2);
+                        assertThat(appenderB.list.get(0).getLevel()).isEqualTo(Level.DEBUG);
+                        assertThat(appenderB.list.get(0).getFormattedMessage())
+                                .contains("Enter DualApiImplB#handle")
+                                .contains("\"cglib-b\"")
+                                .contains("<ignored>")
+                                .doesNotContain("iface-secret-b");
+
+                        // 实现类 A 同时具备实现侧 @LogMethod(INFO) 与双侧参数级 @LogIgnore，实现级别优先且双侧参数均隐藏
+                        assertThat(apiA.handle("cglib-a", "iface-secret-a", "impl-secret-a")).isEqualTo("A:cglib-a");
+                        assertThat(appenderA.list).hasSize(2);
+                        assertThat(appenderA.list.get(0).getLevel()).isEqualTo(Level.INFO);
+                        assertThat(appenderA.list.get(0).getFormattedMessage())
+                                .contains("Enter DualApiImplA#handle")
+                                .doesNotContain("iface-secret-a")
+                                .doesNotContain("impl-secret-a");
+
+                        // 接口方法级 @LogIgnore 在 CGLIB 模式下同样完整跳过
+                        appenderA.list.clear();
+                        appenderB.list.clear();
+                        assertThat(apiA.ignoredOnInterface("x")).isEqualTo("iface-ignored");
+                        assertThat(apiB.ignoredOnInterface("y")).isEqualTo("b-iface-ignored");
+                        assertThat(appenderA.list).isEmpty();
+                        assertThat(appenderB.list).isEmpty();
+                    });
+        } finally {
+            implALogger.detachAppender(appenderA);
+            implBLogger.detachAppender(appenderB);
+        }
+    }
+
+    @Test
+    @DisplayName("补充验收 2（P1-2/P3-1）：Controller 贴 @LogMethod(logResult=FALSE) 仍继承 INFO，且 private @LogMethod 不创建代理")
+    void controllerLogMethodRetainsControllerLevelAndPrivateMethodNotProxied() {
+        Logger controllerLogger = attachDebugLogger(DemoRestController.class);
+        ListAppender<ILoggingEvent> appender = startAppender(controllerLogger);
+        try {
+            contextRunner
+                    .withUserConfiguration(SampleBeansConfiguration.class)
+                    .withPropertyValues("seed.logging.method-log.enabled=true")
+                    .run(context -> {
+                        DemoRestController controller = context.getBean(DemoRestController.class);
+                        assertThat(controller.queryWithoutResultLog("k1")).isEqualTo("large-payload");
+
+                        assertThat(appender.list).hasSize(2);
+                        assertThat(appender.list.get(0).getLevel()).isEqualTo(Level.INFO);
+                        assertThat(appender.list.get(1).getLevel()).isEqualTo(Level.INFO);
+                        assertThat(appender.list.get(1).getFormattedMessage())
+                                .startsWith("Exit DemoRestController#queryWithoutResultLog outcome=OK elapsedMs=")
+                                .doesNotContain("result=")
+                                .doesNotContain("large-payload");
+
+                        // 仅在 private 方法标注 @LogMethod 的 Bean 不应被创建无用代理
+                        assertThat(AopUtils.isAopProxy(context.getBean(PrivateOnlyLogService.class))).isFalse();
+                    });
+        } finally {
+            controllerLogger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    @DisplayName("补充验收 3/4：FilteredClassLoader 真实无 Jackson 隔离、单一 Binder 无悬空 Bean 与 slow-warn-ms=0 合法组合")
+    void noJacksonClassLoaderAndValidSlowErrorOnlyConfig() {
+        contextRunner
+                .withClassLoader(new FilteredClassLoader("tools.jackson"))
+                .withUserConfiguration(SampleBeansConfiguration.class)
+                .withPropertyValues(
+                        "seed.logging.method-log.enabled=true",
+                        "seed.logging.method-log.slow-warn-ms=0",
+                        "seed.logging.method-log.slow-error-ms=500")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasBean("seedMethodLogAdvisor");
+                    assertThat(context).doesNotHaveBean(SeedMethodLogProperties.class);
+
+                    DemoRestController controller = context.getBean(DemoRestController.class);
+                    assertThat(AopUtils.isAopProxy(controller)).isTrue();
+                    assertThat(controller.ping("no-jackson", "secret")).isEqualTo("pong:no-jackson");
+                });
     }
 
     @Test
@@ -270,6 +377,25 @@ class SeedMethodLogAutoConfigurationTest {
         IgnoredController ignoredController() {
             return new IgnoredController();
         }
+
+        @Bean
+        PrivateOnlyLogService privateOnlyLogService() {
+            return new PrivateOnlyLogService();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @Import(ForceCglibRegistrar.class)
+    static class ForceCglibConfiguration {
+    }
+
+    static class ForceCglibRegistrar implements ImportBeanDefinitionRegistrar {
+
+        @Override
+        public void registerBeanDefinitions(AnnotationMetadata importingClassMetadata, BeanDefinitionRegistry registry) {
+            AopConfigUtils.registerAutoProxyCreatorIfNecessary(registry);
+            AopConfigUtils.forceAutoProxyCreatorToUseClassProxying(registry);
+        }
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -307,7 +433,7 @@ class SeedMethodLogAutoConfigurationTest {
     }
 
     @SimulatedRestController
-    static class DemoRestController {
+    public static class DemoRestController {
 
         public String ping(String msg, @LogIgnore String secret) {
             return "pong:" + msg;
@@ -316,6 +442,23 @@ class SeedMethodLogAutoConfigurationTest {
         @LogIgnore("health check")
         public String healthCheck() {
             return "UP";
+        }
+
+        @LogMethod(logResult = LogMethod.TriState.FALSE)
+        public String queryWithoutResultLog(String key) {
+            return "large-payload";
+        }
+    }
+
+    static class PrivateOnlyLogService {
+
+        @LogMethod
+        private String internalOnly() {
+            return "private";
+        }
+
+        public String normalPublic() {
+            return internalOnly();
         }
     }
 

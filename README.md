@@ -88,7 +88,8 @@ seed:
 #### 轻量方法与接口日志切面（`v0.5.1`，默认关闭、零 AspectJ 依赖）
 
 - **零 AspectJ 侵入**：基于原生 `spring-aop`（`StaticMethodMatcherPointcut` + `MethodInterceptor`）实现，无需引入 `aspectjweaver`；默认 `enabled=false` 保障存量项目零侵入，不劫持宿主 `spring.aop.proxy-target-class` 代理策略。
-- **匹配与注解**：开启后自动记录 `@Controller` / `@RestController` 的 `public` 方法出入口耗时；普通 Bean 方法按需标注 `@LogMethod`；通过 `@LogIgnore`（支持类、方法与单个参数，接口/实现双侧并集）排除健康检查、文件流或敏感入参；自动跳过流/容器对象并复用 `LogMessageSanitizer` 脱敏截断与慢调用 `WARN`/`ERROR` 自动升级。
+- **匹配与注解**：开启后自动记录 `@Controller` / `@RestController` 的 `public` 方法出入口耗时；普通 Bean 方法按需标注 `@LogMethod`；通过 `@LogIgnore`（支持类、方法与单个参数，JDK 动态代理与 CGLIB 代理下接口/实现双侧并集均生效）排除健康检查、文件流或敏感入参；自动跳过流/容器对象及 DTO 内嵌 `byte[]`/`ByteBuffer`，并复用 `LogMessageSanitizer` 脱敏截断与慢调用 `WARN`/`ERROR` 自动升级。
+- **参数名脱敏编译前提**：入参采用 `paramName=value` 格式并按 `LogMessageSanitizer` 预置/扩展的**精确敏感键名**触发脱敏；未继承 `spring-boot-starter-parent` 的宿主项目须在编译插件中开启 `-parameters` 参数才能保留真实参数名，否则标量敏感参数（如 `password`、`token`）请显式标注 `@LogIgnore` 或使用 `SecretValue` 包装。
 - **配置项与高 QPS 调优提示**（`application.yml`）：
 
 ```yaml

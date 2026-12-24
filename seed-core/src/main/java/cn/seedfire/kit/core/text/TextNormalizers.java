@@ -17,7 +17,8 @@ public final class TextNormalizers {
      * 移除不可见格式字符（{@code Cf}，如零宽空格 {@code U+200B}、方向标记 {@code U+200E}、BOM {@code U+FEFF}）
      * 及其他非空白控制字符（{@code Cc}），保留常规空格 {@code ' '}、{@code \t}、{@code \n} 与 {@code \r}。
      *
-     * <p>适用于备注、地址、多行文本等需保留换行的输入清洗。
+     * <p>适用于备注、地址、多行文本等需保留换行的输入清洗。注意：{@code Cf} 包含零宽连接符 {@code U+200D}（ZWJ），
+     * 依赖 ZWJ 连接的复合 Emoji 会被拆分为基础 Emoji，单码点 Emoji 不受影响。
      *
      * @param input 原始文本（{@code null} 返回 {@code null}）
      * @return 清洗后的文本
@@ -28,7 +29,7 @@ public final class TextNormalizers {
 
     /**
      * 移除全部 Unicode 控制字符（{@code Cc}，含 {@code \r}、{@code \n}、{@code \t}）与不可见格式字符（{@code Cf}），
-     * 保留常规空格 {@code ' '}、正常文字与 Emoji。
+     * 保留常规空格 {@code ' '}、正常文字与单码点 Emoji（{@code Cf} 含 {@code U+200D} ZWJ，复合 Emoji 会被拆分）。
      *
      * <p>适用于姓名、手机号、业务单号、表格导入单行单元格清洗。
      *

@@ -3,7 +3,10 @@ package cn.seedfire.kit.logging.methodlog;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
@@ -11,7 +14,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.core.DefaultParameterNameDiscoverer;
 import org.springframework.core.ParameterNameDiscoverer;
-import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.MergedAnnotation;
 import org.springframework.core.annotation.MergedAnnotations;
 import org.springframework.core.annotation.MergedAnnotations.SearchStrategy;
@@ -24,10 +26,11 @@ import cn.seedfire.kit.logging.methodlog.SeedMethodLogProperties.MethodLogLevel;
  * 切点与拦截器共享的方法日志元数据解析器。
  *
  * <p>按 {@code (Method, userClass)} 复合键缓存解析结果，彻底规避多实现类共享同一接口 {@link Method} 导致的缓存串扰，
- * 并统一保证：
+ * 并统一保证在 JDK 动态代理与默认 CGLIB 代理两种模式下行为完全一致：
  * <ul>
- *   <li>{@link LogIgnore} 在类型层级、实现方法、接口方法及参数位置上采用并集语义（任一侧声明即生效）；</li>
- *   <li>{@link LogMethod} 按「实现类方法 &gt; 接口方法 &gt; 类型层级 &gt; Controller 默认」逐级回退解析；</li>
+ *   <li>排除 {@link Object} 方法、合成/桥接方法以及不可代理的 {@code private}/{@code static} 方法；</li>
+ *   <li>{@link LogIgnore} 在类型层级、实现方法、父类/接口覆写方法及参数位置上采用并集语义（任一侧声明即生效）；</li>
+ *   <li>{@link LogMethod} 按「实现类方法 &gt; 调用/接口/父类覆写方法 &gt; 类型层级 &gt; Controller 默认」逐级回退解析；</li>
  *   <li>参数名与参数级忽略掩码在首次解析时预计算，消除热路径重复反射。</li>
  * </ul>
  */
@@ -54,52 +57,55 @@ final class MethodLogMetadataResolver {
     }
 
     private ResolvedMetadata computeMetadata(Method invokedMethod, Class<?> userClass) {
-        if (isExcludedJdkOrSyntheticMethod(invokedMethod)) {
+        if (isExcludedMethod(invokedMethod)) {
             return ResolvedMetadata.SKIP;
         }
         Method specificMethod = AopUtils.getMostSpecificMethod(invokedMethod, userClass);
-        if (isExcludedJdkOrSyntheticMethod(specificMethod)) {
+        if (isExcludedMethod(specificMethod)) {
             return ResolvedMetadata.SKIP;
         }
 
-        // 1. @LogIgnore 并集语义：类层级、实现方法或接口方法任一侧标注即跳过
-        if (isIgnored(invokedMethod, specificMethod, userClass)) {
+        // 收集该实现方法对应的全部接口/父类覆写声明（同时覆盖 JDK 动态代理与 CGLIB 代理）
+        List<Method> overriddenMethods = findOverriddenMethods(invokedMethod, specificMethod, userClass);
+
+        // 1. @LogIgnore 并集语义：类层级、实现方法或任一接口/父类覆写方法标注即跳过
+        if (isIgnored(specificMethod, overriddenMethods, userClass)) {
             return ResolvedMetadata.SKIP;
         }
 
-        // 2. 按优先级解析 @LogMethod（实现方法 > 接口方法 > 类/接口层级）
+        // 2. 按优先级解析 @LogMethod（实现方法 > 接口/父类覆写方法 > 类/接口层级）
         boolean isPublic = Modifier.isPublic(specificMethod.getModifiers());
         LogMethod specificAnnotation = findDirectLogMethod(specificMethod);
-        LogMethod invokedAnnotation = specificMethod.equals(invokedMethod) ? null : findDirectLogMethod(invokedMethod);
+        LogMethod overriddenAnnotation = findOverriddenLogMethod(specificMethod, overriddenMethods);
         LogMethod typeAnnotation = isPublic ? findTypeLogMethod(userClass) : null;
 
         boolean hasExplicitLogMethod = specificAnnotation != null
-                || invokedAnnotation != null
+                || overriddenAnnotation != null
                 || typeAnnotation != null;
-        boolean matchedController = !hasExplicitLogMethod
-                && isPublic
-                && properties.isControllerEnabled()
-                && isControllerType(userClass);
+        boolean isControllerPublicMethod = isPublic && isControllerType(userClass);
+        boolean matchedController = isControllerPublicMethod && properties.isControllerEnabled();
         if (!hasExplicitLogMethod && !matchedController) {
             return ResolvedMetadata.SKIP;
         }
 
-        // 3. 合并最终生效级别、入参/出参开关与参数预计算元数据
-        MethodLogLevel defaultLevel = matchedController ? properties.getControllerLevel() : properties.getMethodLevel();
-        MethodLogLevel effectiveLevel = resolveLevel(specificAnnotation, invokedAnnotation, typeAnnotation, defaultLevel);
+        // 3. 合并最终生效级别、入参/出参开关与参数预计算元数据（Controller 公共方法微调注解仍继承 controller-level）
+        MethodLogLevel defaultLevel = isControllerPublicMethod
+                ? properties.getControllerLevel()
+                : properties.getMethodLevel();
+        MethodLogLevel effectiveLevel = resolveLevel(specificAnnotation, overriddenAnnotation, typeAnnotation, defaultLevel);
         boolean effectiveLogArgs = resolveToggle(
                 specificAnnotation != null ? specificAnnotation.logArgs() : TriState.INHERIT,
-                invokedAnnotation != null ? invokedAnnotation.logArgs() : TriState.INHERIT,
+                overriddenAnnotation != null ? overriddenAnnotation.logArgs() : TriState.INHERIT,
                 typeAnnotation != null ? typeAnnotation.logArgs() : TriState.INHERIT,
                 properties.isLogArgs());
         boolean effectiveLogResult = resolveToggle(
                 specificAnnotation != null ? specificAnnotation.logResult() : TriState.INHERIT,
-                invokedAnnotation != null ? invokedAnnotation.logResult() : TriState.INHERIT,
+                overriddenAnnotation != null ? overriddenAnnotation.logResult() : TriState.INHERIT,
                 typeAnnotation != null ? typeAnnotation.logResult() : TriState.INHERIT,
                 properties.isLogResult());
 
-        String[] parameterNames = resolveParameterNames(invokedMethod, specificMethod);
-        boolean[] ignoredParams = resolveIgnoredParameters(invokedMethod, specificMethod);
+        String[] parameterNames = resolveParameterNames(specificMethod, overriddenMethods);
+        boolean[] ignoredParams = resolveIgnoredParameters(specificMethod, overriddenMethods);
         boolean voidReturn = specificMethod.getReturnType() == void.class
                 || specificMethod.getReturnType() == Void.class;
         String methodSignature = userClass.getSimpleName() + "#" + specificMethod.getName();
@@ -117,24 +123,75 @@ final class MethodLogMetadataResolver {
                 ignoredParams);
     }
 
-    private static boolean isExcludedJdkOrSyntheticMethod(Method method) {
-        return method.getDeclaringClass() == Object.class || method.isSynthetic() || method.isBridge();
+    private static boolean isExcludedMethod(Method method) {
+        int modifiers = method.getModifiers();
+        return method.getDeclaringClass() == Object.class
+                || method.isSynthetic()
+                || method.isBridge()
+                || Modifier.isPrivate(modifiers)
+                || Modifier.isStatic(modifiers);
     }
 
-    private static boolean isIgnored(Method invokedMethod, Method specificMethod, Class<?> userClass) {
+    private static List<Method> findOverriddenMethods(Method invokedMethod, Method specificMethod, Class<?> userClass) {
+        List<Method> overridden = new ArrayList<>(2);
+        if (!specificMethod.equals(invokedMethod)) {
+            overridden.add(invokedMethod);
+        }
+
+        String methodName = specificMethod.getName();
+        Class<?>[] parameterTypes = specificMethod.getParameterTypes();
+
+        // 扫描父类覆写方法
+        for (Class<?> superClass = userClass.getSuperclass();
+                superClass != null && superClass != Object.class;
+                superClass = superClass.getSuperclass()) {
+            Method superMethod = ClassUtils.getMethodIfAvailable(superClass, methodName, parameterTypes);
+            if (superMethod != null && !superMethod.equals(specificMethod) && !overridden.contains(superMethod)) {
+                overridden.add(superMethod);
+            }
+        }
+
+        // 扫描全部实现接口（含多级继承接口），确保 CGLIB 默认模式下接口契约注解同样生效
+        Set<Class<?>> interfaces = ClassUtils.getAllInterfacesForClassAsSet(userClass);
+        for (Class<?> iface : interfaces) {
+            Method ifaceMethod = ClassUtils.getMethodIfAvailable(iface, methodName, parameterTypes);
+            if (ifaceMethod != null && !ifaceMethod.equals(specificMethod) && !overridden.contains(ifaceMethod)) {
+                overridden.add(ifaceMethod);
+            }
+        }
+        return overridden;
+    }
+
+    private static boolean isIgnored(Method specificMethod, List<Method> overriddenMethods, Class<?> userClass) {
         if (MergedAnnotations.from(userClass, SearchStrategy.TYPE_HIERARCHY).isPresent(LogIgnore.class)) {
             return true;
         }
-        if (AnnotatedElementUtils.hasAnnotation(specificMethod, LogIgnore.class)) {
+        if (MergedAnnotations.from(specificMethod, SearchStrategy.TYPE_HIERARCHY).isPresent(LogIgnore.class)) {
             return true;
         }
-        return !specificMethod.equals(invokedMethod)
-                && AnnotatedElementUtils.hasAnnotation(invokedMethod, LogIgnore.class);
+        for (Method overridden : overriddenMethods) {
+            if (MergedAnnotations.from(overridden, SearchStrategy.TYPE_HIERARCHY).isPresent(LogIgnore.class)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static LogMethod findDirectLogMethod(Method method) {
         MergedAnnotation<LogMethod> direct = MergedAnnotations.from(method, SearchStrategy.DIRECT).get(LogMethod.class);
         return direct.isPresent() ? direct.synthesize() : null;
+    }
+
+    private static LogMethod findOverriddenLogMethod(Method specificMethod, List<Method> overriddenMethods) {
+        for (Method overridden : overriddenMethods) {
+            LogMethod direct = findDirectLogMethod(overridden);
+            if (direct != null) {
+                return direct;
+            }
+        }
+        MergedAnnotation<LogMethod> hierarchy = MergedAnnotations.from(specificMethod, SearchStrategy.TYPE_HIERARCHY)
+                .get(LogMethod.class);
+        return hierarchy.isPresent() ? hierarchy.synthesize() : null;
     }
 
     private static LogMethod findTypeLogMethod(Class<?> userClass) {
@@ -149,16 +206,16 @@ final class MethodLogMetadataResolver {
 
     private static MethodLogLevel resolveLevel(
             LogMethod specific,
-            LogMethod invoked,
+            LogMethod overridden,
             LogMethod typeLevel,
             MethodLogLevel defaultLevel) {
         MethodLogLevel fromSpecific = toMethodLogLevel(specific);
         if (fromSpecific != null) {
             return fromSpecific;
         }
-        MethodLogLevel fromInvoked = toMethodLogLevel(invoked);
-        if (fromInvoked != null) {
-            return fromInvoked;
+        MethodLogLevel fromOverridden = toMethodLogLevel(overridden);
+        if (fromOverridden != null) {
+            return fromOverridden;
         }
         MethodLogLevel fromType = toMethodLogLevel(typeLevel);
         return fromType != null ? fromType : defaultLevel;
@@ -175,12 +232,12 @@ final class MethodLogMetadataResolver {
         };
     }
 
-    private static boolean resolveToggle(TriState specific, TriState invoked, TriState typeLevel, boolean defaultValue) {
+    private static boolean resolveToggle(TriState specific, TriState overridden, TriState typeLevel, boolean defaultValue) {
         if (specific != TriState.INHERIT) {
             return specific == TriState.TRUE;
         }
-        if (invoked != TriState.INHERIT) {
-            return invoked == TriState.TRUE;
+        if (overridden != TriState.INHERIT) {
+            return overridden == TriState.TRUE;
         }
         if (typeLevel != TriState.INHERIT) {
             return typeLevel == TriState.TRUE;
@@ -188,14 +245,19 @@ final class MethodLogMetadataResolver {
         return defaultValue;
     }
 
-    private static String[] resolveParameterNames(Method invokedMethod, Method specificMethod) {
+    private static String[] resolveParameterNames(Method specificMethod, List<Method> overriddenMethods) {
         int count = specificMethod.getParameterCount();
         if (count == 0) {
             return new String[0];
         }
         String[] discovered = PARAMETER_NAME_DISCOVERER.getParameterNames(specificMethod);
-        if (discovered == null && !specificMethod.equals(invokedMethod)) {
-            discovered = PARAMETER_NAME_DISCOVERER.getParameterNames(invokedMethod);
+        if (discovered == null) {
+            for (Method overridden : overriddenMethods) {
+                discovered = PARAMETER_NAME_DISCOVERER.getParameterNames(overridden);
+                if (discovered != null) {
+                    break;
+                }
+            }
         }
         String[] names = new String[count];
         for (int i = 0; i < count; i++) {
@@ -208,25 +270,31 @@ final class MethodLogMetadataResolver {
         return names;
     }
 
-    private static boolean[] resolveIgnoredParameters(Method invokedMethod, Method specificMethod) {
+    private static boolean[] resolveIgnoredParameters(Method specificMethod, List<Method> overriddenMethods) {
         Parameter[] specificParams = specificMethod.getParameters();
         if (specificParams.length == 0) {
             return new boolean[0];
         }
-        Parameter[] invokedParams = specificMethod.equals(invokedMethod) ? null : invokedMethod.getParameters();
         boolean[] ignored = new boolean[specificParams.length];
         for (int i = 0; i < specificParams.length; i++) {
-            boolean specificIgnored = specificParams[i].isAnnotationPresent(LogIgnore.class);
-            boolean invokedIgnored = invokedParams != null
-                    && i < invokedParams.length
-                    && invokedParams[i].isAnnotationPresent(LogIgnore.class);
-            ignored[i] = specificIgnored || invokedIgnored;
+            if (specificParams[i].isAnnotationPresent(LogIgnore.class)) {
+                ignored[i] = true;
+            }
+        }
+        for (Method overridden : overriddenMethods) {
+            Parameter[] overriddenParams = overridden.getParameters();
+            int limit = Math.min(ignored.length, overriddenParams.length);
+            for (int i = 0; i < limit; i++) {
+                if (overriddenParams[i].isAnnotationPresent(LogIgnore.class)) {
+                    ignored[i] = true;
+                }
+            }
         }
         return ignored;
     }
 
     private record MethodClassKey(
-            Method method,           // 原始调用方法句柄（可能来自接口）
+            Method method,           // 原始调用方法句柄（可能来自接口或实现类）
             Class<?> targetClass     // 剥离代理后缀后的目标实现类
     ) {
     }

@@ -7,24 +7,25 @@ import java.util.function.LongSupplier;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.aopalliance.intercept.MethodInvocation;
 import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
 
 import cn.seedfire.kit.logging.methodlog.MethodLogMetadataResolver.ResolvedMetadata;
 import cn.seedfire.kit.logging.methodlog.SeedMethodLogProperties.MethodLogLevel;
 
 /**
- * 轻量方法与接口出入口日志拦截器（无共享可变请求状态，天然并发与嵌套调用安全）。
+ * 轻量方法与接口出入口日志拦截器（包私有内部实现，无共享可变请求状态，天然并发与嵌套调用安全）。
  *
  * <p>核心特性：
  * <ul>
  *   <li>严格惰性格式化：目标 {@link Logger} 对应级别未开启时不执行任何序列化，仍记录单调时钟耗时以支持慢调用告警；</li>
  *   <li>固定可解析格式：{@code Enter Class#method [args=...]} 与 {@code Exit Class#method outcome=OK|EXCEPTION elapsedMs=... [result=...]}；</li>
- *   <li>异常出口仅输出异常类型名并原样重抛，不重复打印完整堆栈；拦截器内部格式化异常安全降级，绝不干扰业务流程。</li>
+ *   <li>异常出口仅输出异常类型名并原样重抛，不重复打印完整堆栈；元数据解析与格式化异常均安全降级，绝不阻断业务调用。</li>
  * </ul>
- *
- * @since 0.5.1
  */
-public final class SeedMethodLogInterceptor implements MethodInterceptor {
+final class SeedMethodLogInterceptor implements MethodInterceptor {
+
+    private static final Logger INTERNAL_LOGGER = LoggerFactory.getLogger(SeedMethodLogInterceptor.class);
 
     private final MethodLogMetadataResolver metadataResolver;    // 与切点共享的元数据解析器
     private final LogPayloadFormatter payloadFormatter;          // 入参/出参脱敏截断格式化器
@@ -51,11 +52,7 @@ public final class SeedMethodLogInterceptor implements MethodInterceptor {
 
     @Override
     public Object invoke(MethodInvocation invocation) throws Throwable {
-        Object target = invocation.getThis();
-        Class<?> targetClass = target != null
-                ? AopUtils.getTargetClass(target)
-                : invocation.getMethod().getDeclaringClass();
-        ResolvedMetadata metadata = metadataResolver.resolve(invocation.getMethod(), targetClass);
+        ResolvedMetadata metadata = resolveMetadataSafely(invocation);
         if (!metadata.matched()) {
             return invocation.proceed();
         }
@@ -74,6 +71,20 @@ public final class SeedMethodLogInterceptor implements MethodInterceptor {
             long elapsedMs = elapsedMillis(startNanos);
             logExceptionExitSafely(metadata, elapsedMs, ex);
             throw ex;
+        }
+    }
+
+    private ResolvedMetadata resolveMetadataSafely(MethodInvocation invocation) {
+        try {
+            Object target = invocation.getThis();
+            Class<?> targetClass = target != null
+                    ? AopUtils.getTargetClass(target)
+                    : invocation.getMethod().getDeclaringClass();
+            return metadataResolver.resolve(invocation.getMethod(), targetClass);
+        } catch (Exception | StackOverflowError ex) {
+            INTERNAL_LOGGER.warn("Method log metadata resolution failed for {}: {}",
+                    invocation.getMethod().getName(), ex.getClass().getSimpleName());
+            return ResolvedMetadata.SKIP;
         }
     }
 
