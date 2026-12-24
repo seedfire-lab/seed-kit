@@ -151,15 +151,17 @@ class LogPayloadFormatterTest {
                 .contains("\"<omitted:ByteBuffer>\"")
                 .doesNotContain("AAAA");
 
-        // 2) C0 控制字符（含 ANSI ESC \u001B、NUL \u0000、DEL \u007F、\t）全部安全转义
+        // 2) C0 / C1 控制字符（含 ANSI ESC \u001B、C1 CSI \u009B、NUL \u0000、DEL \u007F、\t）全部安全转义，孤立高代理不吞后续字符
         String ansiPayload = formatter.formatArgs(
-                new String[]{"msg"},
-                new Object[]{"hello\u001B[31mred\u0000\t\u007F"},
-                new boolean[]{false},
+                new String[]{"msg", "surrogate"},
+                new Object[]{"hello\u001B[31mred\u009B0m\u0000\t\u007F", "\uD83DA"},
+                new boolean[]{false, false},
                 256);
         assertThat(ansiPayload)
-                .contains("\\u001b[31mred\\u0000\\t\\u007f")
+                .contains("\\u001b[31mred\\u009b0m\\u0000\\t\\u007f")
+                .contains("surrogate=\"\uD83DA\"")
                 .doesNotContain("\u001B")
+                .doesNotContain("\u009B")
                 .doesNotContain("\u0000")
                 .doesNotContain("\u007F");
 

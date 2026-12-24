@@ -74,7 +74,7 @@ final class LogPayloadFormatter {
     };
 
     private final Supplier<LogMessageSanitizer> sanitizerSupplier;    // 延迟获取脱敏器（避免 AOP 装配期提前实例化）
-    private final boolean useJackson;                                 // 是否启用可选 Jackson 3 序列化
+    private volatile boolean useJackson;                              // 是否启用可选 Jackson 3 序列化（遇 LinkageError 自动熔断降级）
     private volatile LogMessageSanitizer cachedSanitizer;             // 首次解析后缓存的脱敏器实例
 
     LogPayloadFormatter() {
@@ -106,23 +106,23 @@ final class LogPayloadFormatter {
         StringBuilder builder = new StringBuilder(Math.min(maxBytes, 256));
         int approximateBytes = 0;
         for (int i = 0; i < args.length; i++) {
-            if (approximateBytes >= preLimitBytes) {
+            String paramName = (paramNames != null && i < paramNames.length && paramNames[i] != null)
+                    ? paramNames[i]
+                    : ("arg" + i);
+            int headerBytes = (i > 0 ? 2 : 0) + utf8Length(paramName) + 1;
+            if (i > 0 && approximateBytes + headerBytes + 4 > preLimitBytes) {
                 break;
             }
             if (i > 0) {
                 builder.append(", ");
-                approximateBytes += 2;
             }
-            String paramName = (paramNames != null && i < paramNames.length && paramNames[i] != null)
-                    ? paramNames[i]
-                    : ("arg" + i);
             builder.append(paramName).append('=');
-            approximateBytes += utf8Length(paramName) + 1;
+            approximateBytes += headerBytes;
             if (ignoredParams != null && i < ignoredParams.length && ignoredParams[i]) {
                 builder.append("<ignored>");
                 approximateBytes += 9;
             } else {
-                int remainingBudget = Math.max(16, preLimitBytes - approximateBytes);
+                int remainingBudget = Math.max(4, preLimitBytes - approximateBytes);
                 String formattedValue = formatSingleValue(args[i], remainingBudget);
                 builder.append(formattedValue);
                 approximateBytes += utf8Length(formattedValue);
@@ -171,6 +171,9 @@ final class LogPayloadFormatter {
         if (useJackson) {
             try {
                 return JacksonSerializerHolder.writeValueAsString(value);
+            } catch (LinkageError ignored) {
+                this.useJackson = false;
+                return safeToString(value);
             } catch (Exception | StackOverflowError ignored) {
                 return safeToString(value);
             }
@@ -210,20 +213,22 @@ final class LogPayloadFormatter {
     private static String safeToString(Object value) {
         try {
             return Objects.toString(value);
-        } catch (Exception | StackOverflowError ex) {
+        } catch (Exception | StackOverflowError | LinkageError ex) {
             return "<unserializable:" + value.getClass().getSimpleName() + ">";
         }
     }
 
     private static String quoteString(CharSequence text, int maxUtf8Bytes) {
-        int limitBytes = Math.max(16, maxUtf8Bytes);
+        int limitBytes = Math.max(4, maxUtf8Bytes);
         int textLength = text.length();
         StringBuilder quoted = new StringBuilder(Math.min(textLength, limitBytes) + 2);
         quoted.append('"');
         int usedBytes = 2; // 预先扣除首尾双引号的 2 字节，确保总 UTF-8 字节严格 <= limitBytes
         for (int i = 0; i < textLength; i++) {
             char c = text.charAt(i);
-            if (Character.isHighSurrogate(c) && i + 1 < textLength) {
+            if (Character.isHighSurrogate(c)
+                    && i + 1 < textLength
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
                 if (usedBytes + 4 > limitBytes) {
                     break;
                 }
@@ -247,7 +252,7 @@ final class LogPayloadFormatter {
         if ((escapeQuoteAndBackslash && (c == '"' || c == '\\')) || c == '\r' || c == '\n' || c == '\t') {
             return 2;
         }
-        if (c < 0x20 || c == 0x7F) {
+        if (isControlChar(c)) {
             return 6; // \\u00XX
         }
         if (c < 0x80) {
@@ -265,7 +270,9 @@ final class LogPayloadFormatter {
                 bytes += 1;
             } else if (c < 0x800) {
                 bytes += 2;
-            } else if (Character.isHighSurrogate(c) && i + 1 < len) {
+            } else if (Character.isHighSurrogate(c)
+                    && i + 1 < len
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
                 bytes += 4;
                 i++;
             } else {
@@ -279,8 +286,7 @@ final class LogPayloadFormatter {
         int len = text.length();
         int firstControl = -1;
         for (int i = 0; i < len; i++) {
-            char c = text.charAt(i);
-            if (c < 0x20 || c == 0x7F) {
+            if (isControlChar(text.charAt(i))) {
                 firstControl = i;
                 break;
             }
@@ -296,6 +302,10 @@ final class LogPayloadFormatter {
         return escaped.toString();
     }
 
+    private static boolean isControlChar(char c) {
+        return c < 0x20 || (c >= 0x7F && c <= 0x9F);
+    }
+
     private static void appendEscapedChar(StringBuilder target, char c, boolean escapeQuoteAndBackslash) {
         if (escapeQuoteAndBackslash && c == '"') {
             target.append("\\\"");
@@ -307,7 +317,7 @@ final class LogPayloadFormatter {
             target.append("\\n");
         } else if (c == '\t') {
             target.append("\\t");
-        } else if (c < 0x20 || c == 0x7F) {
+        } else if (isControlChar(c)) {
             target.append("\\u00")
                     .append(HEX_DIGITS[(c >>> 4) & 0x0F])
                     .append(HEX_DIGITS[c & 0x0F]);

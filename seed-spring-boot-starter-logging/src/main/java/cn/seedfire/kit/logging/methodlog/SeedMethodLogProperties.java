@@ -23,7 +23,7 @@ public class SeedMethodLogProperties {
     private boolean enabled = false;                             // 总开关（默认关闭，零侵入）
     private boolean controllerEnabled = true;                    // 开启总开关后是否自动拦截 @Controller/@RestController
     private MethodLogLevel controllerLevel = MethodLogLevel.INFO;// Controller 默认日志级别（高 QPS 生产建议调为 DEBUG）
-    private MethodLogLevel methodLevel = MethodLogLevel.DEBUG;   // @LogMethod 默认日志级别
+    private MethodLogLevel methodLevel = MethodLogLevel.DEBUG;   // 非 Controller 方法的 @LogMethod 默认级别（Controller 公共方法继承 controller-level）
     private boolean logArgs = true;                              // 是否默认打印入参
     private boolean logResult = true;                            // 是否默认打印返回值
     private int maxArgBytes = 1024;                              // 整条入参 payload 总 UTF-8 字节上限 [64, 16384]

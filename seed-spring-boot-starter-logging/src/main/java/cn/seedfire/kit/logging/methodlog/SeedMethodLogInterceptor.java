@@ -81,7 +81,7 @@ final class SeedMethodLogInterceptor implements MethodInterceptor {
                     ? AopUtils.getTargetClass(target)
                     : invocation.getMethod().getDeclaringClass();
             return metadataResolver.resolve(invocation.getMethod(), targetClass);
-        } catch (Exception | StackOverflowError ex) {
+        } catch (Exception | StackOverflowError | LinkageError ex) {
             INTERNAL_LOGGER.warn("Method log metadata resolution failed for {}: {}",
                     invocation.getMethod().getName(), ex.getClass().getSimpleName());
             return ResolvedMetadata.SKIP;
@@ -105,7 +105,7 @@ final class SeedMethodLogInterceptor implements MethodInterceptor {
             } else {
                 logMessage(logger, enterLevel, "Enter {}", metadata.methodSignature());
             }
-        } catch (Exception | StackOverflowError ex) {
+        } catch (Exception | StackOverflowError | LinkageError ex) {
             logger.warn("Method log enter formatting failed for {}: {}", metadata.methodSignature(), ex.getClass().getSimpleName());
         }
     }
@@ -134,7 +134,7 @@ final class SeedMethodLogInterceptor implements MethodInterceptor {
                         metadata.methodSignature(),
                         elapsedMs);
             }
-        } catch (Exception | StackOverflowError ex) {
+        } catch (Exception | StackOverflowError | LinkageError ex) {
             logger.warn("Method log exit formatting failed for {}: {}", metadata.methodSignature(), ex.getClass().getSimpleName());
         }
     }
@@ -153,7 +153,7 @@ final class SeedMethodLogInterceptor implements MethodInterceptor {
                     metadata.methodSignature(),
                     elapsedMs,
                     thrown.getClass().getSimpleName());
-        } catch (Exception | StackOverflowError ex) {
+        } catch (Exception | StackOverflowError | LinkageError ex) {
             logger.warn("Method log exception formatting failed for {}: {}", metadata.methodSignature(), ex.getClass().getSimpleName());
         }
     }

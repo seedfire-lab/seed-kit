@@ -151,6 +151,29 @@ class SeedMethodLogInterceptorTest {
         assertThat(appender.list).hasSize(80);
     }
 
+    @Test
+    @DisplayName("日志格式化阶段抛 LinkageError 时安全降级并原样返回业务结果，绝不阻断业务")
+    void degradesGracefullyOnLinkageErrorDuringFormatting() {
+        SeedMethodLogProperties props = defaultProperties();
+        MethodLogMetadataResolver resolver = new MethodLogMetadataResolver(props);
+        LogPayloadFormatter throwingSanitizerFormatter = new LogPayloadFormatter(
+                () -> {
+                    throw new NoClassDefFoundError("simulated missing optional dependency");
+                },
+                false);
+        SeedMethodLogInterceptor interceptor = new SeedMethodLogInterceptor(resolver, throwingSanitizerFormatter, props);
+        ProxyFactory factory = new ProxyFactory(new TargetService());
+        factory.setProxyTargetClass(true);
+        factory.addAdvice(interceptor);
+        TargetService proxy = (TargetService) factory.getProxy();
+
+        assertThat(proxy.debugCall("safe")).isEqualTo("ok:safe");
+        assertThat(appender.list).anySatisfy(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            assertThat(event.getFormattedMessage()).contains("NoClassDefFoundError");
+        });
+    }
+
     private static SeedMethodLogProperties defaultProperties() {
         SeedMethodLogProperties props = new SeedMethodLogProperties();
         props.setEnabled(true);

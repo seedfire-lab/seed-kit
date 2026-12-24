@@ -99,7 +99,7 @@ seed:
       enabled: false            # 总开关，默认关闭；开启后自动拦截 Controller 与 @LogMethod
       controller-enabled: true  # 开启总开关后默认自动记录 @Controller/@RestController
       controller-level: INFO    # DEBUG | INFO（高吞吐生产服务建议改为 DEBUG、关闭 log-result 或对高频接口加 @LogIgnore）
-      method-level: DEBUG       # DEBUG | INFO（@LogMethod 未显式指定 level 时的默认级别）
+      method-level: DEBUG       # DEBUG | INFO（非 Controller 方法的 @LogMethod 默认级别；Controller 公共方法继承 controller-level）
       log-args: true            # 是否默认打印入参（paramName=value 格式，自动联动脱敏）
       log-result: true          # 是否默认打印返回值（void 方法自动省略）
       max-arg-bytes: 1024       # 整条入参 payload 总 UTF-8 截断上限 [64, 16384]

@@ -10,7 +10,8 @@ import java.lang.annotation.Target;
  * 显式为任意 Spring Bean 方法（或类上的全部 {@code public} 方法）开启 {@code Enter} / {@code Exit} 日志切面。
  *
  * <p>默认仅在 {@code seed.logging.method-log.enabled=true} 时生效；若同时标注了 {@link LogIgnore}，
- * {@link LogIgnore} 优先级更高。遵循标准 Spring AOP 代理边界，不拦截同类内部 {@code this.xxx()} 自调用、
+ * {@link LogIgnore} 优先级更高。实现类声明优先于接口声明；多接口存在冲突声明时以实现类注解为准。
+ * 遵循标准 Spring AOP 代理边界，不拦截同类内部 {@code this.xxx()} 自调用、
  * {@code private}/{@code static} 方法及 CGLIB 无法代理的 {@code final} 类/方法。
  *
  * <p><b>参数名脱敏提示</b>：入参按 {@code paramName=value} 渲染并基于精确敏感键名触发脱敏；
