@@ -16,7 +16,7 @@
 | :--- | :--- | :--- | :--- |
 | `seed-bom` | `cn.seedfire:seed-bom` | 依赖版本清单（BOM，零第三方污染） | 已就绪 |
 | `seed-core` | `cn.seedfire:seed-core` | 纯 JDK 17 零依赖核心工具 | 已就绪 |
-| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断、异步/定时任务 MDC 透传与有界异步审计基座 | 已就绪 |
+| `seed-spring-boot-starter-logging` | `cn.seedfire:seed-spring-boot-starter-logging` | 统一单行 JSON 结构化日志、脱敏截断、异步/定时任务 MDC 透传、有界异步审计基座与轻量方法日志切面 | 已就绪 |
 | `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 补齐、兜底异常处理、HS256 JWT / Cookie 与双向 AK/SK 签名 | 已就绪 |
 | `seed-spring-boot-starter-webflux` | `cn.seedfire:seed-spring-boot-starter-webflux` | WebFlux `X-Trace-Id`、Micrometer 跨线程 MDC 传播与 `WebClient` 出口透传 | 已就绪 |
 | `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | 无状态 Redis 命名空间前缀隔离、分布式锁、防重放/JWT 撤销、三态业务幂等与 Lua 滑动窗口频控 | 已就绪 |
@@ -31,7 +31,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.5.0</version>
+            <version>0.5.1</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -84,6 +84,29 @@ seed:
 ```
 
 > 说明：`SeedJsonLogFormatter` 由 Spring Boot 日志系统在容器初始化前实例化，脱敏与截断配置直接读取 `seed.logging.*`（不经由自定义 `LogMessageSanitizer` Spring Bean 覆盖）。存量 Spring Boot 2.x / 3.x 早期项目（如若依系）可在 `logback-spring.xml` 中 `<include resource="logback-seed-compat.xml"/>` 获取基础单行 JSON 对齐（不含自动脱敏）。
+
+#### 轻量方法与接口日志切面（`v0.5.1`，默认关闭、零 AspectJ 依赖）
+
+- **零 AspectJ 侵入**：基于原生 `spring-aop`（`StaticMethodMatcherPointcut` + `MethodInterceptor`）实现，无需引入 `aspectjweaver`；默认 `enabled=false` 保障存量项目零侵入，不劫持宿主 `spring.aop.proxy-target-class` 代理策略。
+- **匹配与注解**：开启后自动记录 `@Controller` / `@RestController` 的 `public` 方法出入口耗时；普通 Bean 方法按需标注 `@LogMethod`；通过 `@LogIgnore`（支持类、方法与单个参数，JDK 动态代理与 CGLIB 代理下接口/实现双侧并集均生效）排除健康检查、文件流或敏感入参；自动跳过流/容器对象及 DTO 内嵌 `byte[]`/`ByteBuffer`，并复用 `LogMessageSanitizer` 脱敏截断与慢调用 `WARN`/`ERROR` 自动升级。
+- **参数名脱敏编译前提**：入参采用 `paramName=value` 格式并按 `LogMessageSanitizer` 预置/扩展的**精确敏感键名**触发脱敏；未继承 `spring-boot-starter-parent` 的宿主项目须在编译插件中开启 `-parameters` 参数才能保留真实参数名，否则标量敏感参数（如 `password`、`token`）请显式标注 `@LogIgnore` 或使用 `SecretValue` 包装。
+- **配置项与高 QPS 调优提示**（`application.yml`）：
+
+```yaml
+seed:
+  logging:
+    method-log:
+      enabled: false            # 总开关，默认关闭；开启后自动拦截 Controller 与 @LogMethod
+      controller-enabled: true  # 开启总开关后默认自动记录 @Controller/@RestController
+      controller-level: INFO    # DEBUG | INFO（高吞吐生产服务建议改为 DEBUG、关闭 log-result 或对高频接口加 @LogIgnore）
+      method-level: DEBUG       # DEBUG | INFO（非 Controller 方法的 @LogMethod 默认级别；Controller 公共方法继承 controller-level）
+      log-args: true            # 是否默认打印入参（paramName=value 格式，自动联动脱敏）
+      log-result: true          # 是否默认打印返回值（void 方法自动省略）
+      max-arg-bytes: 1024       # 整条入参 payload 总 UTF-8 截断上限 [64, 16384]
+      max-result-bytes: 512     # 返回值 UTF-8 截断上限 [64, 16384]
+      slow-warn-ms: 2000        # 慢调用 WARN 阈值（ms，0 关闭）
+      slow-error-ms: 10000      # 慢调用 ERROR 阈值（ms，0 关闭，开启时须 >= slow-warn-ms）
+```
 
 ### 全链路 `X-Trace-Id` 用法（`web` / `webflux`）
 
@@ -229,7 +252,10 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
 - **`DataMasker`**（`cn.seedfire.kit.core.security.DataMasker`）：面向前端与只读演示态的字段级展示脱敏（手机含 `+86`、邮箱、AK 短后缀防暴露、IPv4/IPv6、身份证、银行卡、Unicode 码点安全姓名）。
 - **`SafePlaceholderRenderer` / `SqlPatterns` / `SlugCodes`**（`cn.seedfire.kit.core.text.*`）：白名单单趟切片安全占位符渲染器（防 SSTI/XSS 与嵌套二次展开）、SQL `LIKE/ILIKE` 通配符安全转义与全生态标准短码校验归一化。
 
-- **`Ulid`**（`cn.seedfire.kit.core.id.Ulid`）：26 位 Crockford Base32 编码的 ULID 生成、校验与时间戳解析。
+- **`Ulid`**（`cn.seedfire.kit.core.id.Ulid`）：26 位 Crockford Base32 编码的 ULID 生成、校验、时间戳解析及 `toUuid` / `fromUuid` 128-bit 原生 `UUID` 无损互转（适配 PostgreSQL 18 `UUID` 主键列）。
+- **`BeijingTimes` / `BeijingTimeFormat` / `InstantRange`**（`cn.seedfire.kit.core.time.*`，`v0.5.1`）：基于 `Asia/Shanghai` 与 `ResolverStyle.STRICT` 严格日历校验的 `Instant` ↔ 北京时间字符串/本地时间 ↔ 显式 `EpochMillis`/`EpochSeconds` 互转工具，以及专用于 `TIMESTAMPTZ` 范围查询的左闭右开 `[startInclusive, endExclusive)` 区间 `record`。
+- **`TextNormalizers`**（`cn.seedfire.kit.core.text.TextNormalizers`，`v0.5.1`）：基于 Unicode `Cc`/`Cf` 的两档不可见与控制字符清洗（`removeInvisible` 保留 `\t`/`\n`/`\r` 适合多行文本，`removeAllControlChars` 清除全部控制符适合单行字段，无命中零分配）。
+- **`Streams`**（`cn.seedfire.kit.core.stream.Streams`，`v0.5.1`）：`ofNullable` 安全建流、`distinctBy` 保序去重（支持 `null` 键与 `null` 元素）及多属性组合键有状态去重谓词 `distinctByKeys`。
 - **`Enums`**（`cn.seedfire.kit.core.enums.Enums`）：面向配置/持久化字符串的安全枚举解析，非法值快速失败并附带允许值清单。
 - **`SecretValue`**（`cn.seedfire.kit.core.security.SecretValue`）：敏感值包装器，`toString()` 固定输出 `[REDACTED]`，防止密钥/Token 在日志或 `record` 中意外泄露。
 - **`AesGcmEnvelopeCipher`**（`cn.seedfire.kit.core.crypto.AesGcmEnvelopeCipher`）：AES-256-GCM 多版本密钥环信封加解密（12B 随机 IV + 128-bit Tag + AAD 强绑定）。

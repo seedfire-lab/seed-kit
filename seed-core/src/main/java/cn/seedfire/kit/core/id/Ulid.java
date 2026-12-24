@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Random;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -120,6 +121,77 @@ public final class Ulid {
      */
     public static Instant extractInstant(String ulid) {
         return Instant.ofEpochMilli(extractTimestamp(ulid));
+    }
+
+    /**
+     * 将合法 ULID 字符串按大端序无损转换为 128-bit 原生 {@link UUID}（适配 PostgreSQL {@code UUID} 列存储）。
+     *
+     * @param ulid 26 位 Crockford Base32 ULID 字符串（大小写不敏感）
+     * @return 等价 128-bit {@link UUID}
+     * @throws IllegalArgumentException 输入为 {@code null} 或非法 ULID 时抛出
+     * @since 0.5.1
+     */
+    public static UUID toUuid(String ulid) {
+        if (!isValid(ulid)) {
+            throw new IllegalArgumentException("Invalid ULID: " + ulid);
+        }
+
+        // 高 64 位：48-bit 毫秒时间戳 + 随机位高 16 位（字符 10..12 各 5 bit + 字符 13 最高 1 bit）
+        long time = 0L;
+        for (int i = 0; i < 10; i++) {
+            time = (time << 5) | DECODING[ulid.charAt(i)];
+        }
+        long c10 = DECODING[ulid.charAt(10)];
+        long c11 = DECODING[ulid.charAt(11)];
+        long c12 = DECODING[ulid.charAt(12)];
+        long c13 = DECODING[ulid.charAt(13)];
+        long mostSigBits = (time << 16) | (c10 << 11) | (c11 << 6) | (c12 << 1) | (c13 >>> 4);
+
+        // 低 64 位：字符 13 低 4 bit + 字符 14..25 共 60 bit
+        long leastSigBits = c13 & 0x0FL;
+        for (int i = 14; i < LENGTH; i++) {
+            leastSigBits = (leastSigBits << 5) | DECODING[ulid.charAt(i)];
+        }
+        return new UUID(mostSigBits, leastSigBits);
+    }
+
+    /**
+     * 将 128-bit {@link UUID} 按大端序无损还原为 26 位大写 Crockford Base32 ULID 字符串。
+     *
+     * <p><b>语义边界</b>：本方法专用于还原由 {@link #toUuid(String)} 转换存储的 UUID；对普通随机 UUIDv4 调用
+     * 虽会得到格式合法的 26 位字符串，但其前 48 位不具备真实时间戳语义。
+     *
+     * @param uuid 非 {@code null} 的 128-bit UUID
+     * @return 26 位大写 ULID 字符串
+     * @throws NullPointerException {@code uuid} 为 {@code null} 时抛出
+     * @since 0.5.1
+     */
+    public static String fromUuid(UUID uuid) {
+        Objects.requireNonNull(uuid, "uuid must not be null");
+        long mostSigBits = uuid.getMostSignificantBits();
+        long leastSigBits = uuid.getLeastSignificantBits();
+        char[] out = new char[LENGTH];
+
+        // 还原 48-bit 毫秒时间戳（字符 0..9）
+        long time = mostSigBits >>> 16;
+        for (int i = 9; i >= 0; i--) {
+            out[i] = ENCODING[(int) (time & 31L)];
+            time >>>= 5;
+        }
+
+        // 还原随机位高 16 位与跨界字符 13
+        out[10] = ENCODING[(int) ((mostSigBits >>> 11) & 31L)];
+        out[11] = ENCODING[(int) ((mostSigBits >>> 6) & 31L)];
+        out[12] = ENCODING[(int) ((mostSigBits >>> 1) & 31L)];
+        out[13] = ENCODING[(int) (((mostSigBits & 1L) << 4) | ((leastSigBits >>> 60) & 0x0FL))];
+
+        // 还原随机位低 60 位（字符 14..25）
+        long lowBits = leastSigBits;
+        for (int i = LENGTH - 1; i >= 14; i--) {
+            out[i] = ENCODING[(int) (lowBits & 31L)];
+            lowBits >>>= 5;
+        }
+        return new String(out);
     }
 
     /** 底层编码入口（包内可见，便于确定性单测）。 */
