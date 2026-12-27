@@ -22,10 +22,10 @@ public class SeedDistributedLockProperties {
     /** 默认业务锁键长度上限（超出触发可读前缀 + SHA-256 截断）。 */
     public static final int DEFAULT_MAX_KEY_LENGTH = 160;
 
-    private boolean enabled = true;                                                     // 是否启用 @Locked 声明式切面
-    private int advisorOrder = SeedDistributedLockAutoConfiguration.DEFAULT_ADVISOR_ORDER; // 锁切面 Advisor 顺序
-    private TxGuardMode txGuard = TxGuardMode.WARN;                                     // 活跃事务内加锁检测策略
-    private int maxKeyLength = DEFAULT_MAX_KEY_LENGTH;                                  // 业务 lockName 最大长度
+    private boolean enabled = true;                                                          // 是否启用 @Locked 声明式切面
+    private int advisorOrder = SeedDistributedLockAutoConfiguration.DEFAULT_ADVISOR_ORDER;   // 锁切面 Advisor 顺序
+    private TxGuardMode txGuard = TxGuardMode.WARN;                                          // 活跃事务内加锁检测策略
+    private int maxKeyLength = DEFAULT_MAX_KEY_LENGTH;                                       // 业务 lockName 最大长度
 
     public boolean isEnabled() {
         return this.enabled;

@@ -48,7 +48,10 @@ public @interface Locked {
     /** 获取锁失败时的处理策略（默认抛出异常）。 */
     FailStrategy onFail() default FailStrategy.THROW_EXCEPTION;
 
-    /** 自定义抢锁失败异常消息（留空使用内置标准消息，仅在 {@link FailStrategy#THROW_EXCEPTION} 下生效）。 */
+    /**
+     * 自定义抢锁失败异常消息（留空使用内置排障消息，仅在 {@link FailStrategy#THROW_EXCEPTION} 下生效；
+     * 显式配置后同步暴露于 {@link LockAcquireException#userMessage()} 供全局异常处理器安全透出）。
+     */
     String message() default "";
 
     /** 获取锁失败时的处理策略枚举。 */

@@ -228,14 +228,14 @@ seed:
 ```
 
 - **四件套组件与一致性边界**（均采用单 Key 原子操作/Lua，天然兼容 Redis Cluster，严格 **fail-closed** 透出 Spring `DataAccessException`）：
-  - **`DistributedLock` 与 `@Locked`**（`cn.seedfire.kit.redis.lock.*`，`v0.5.2` 自 `SeedDistributedLock` 精简迁入）：`SET NX PX` + ULID `ownerToken` 原子解锁/续租、`System.nanoTime()` 单调时钟等待重试（`[0, 60s]`）、`LockHandle` 幂等 `close()`；新增零 AspectJ 声明式 `@Locked` 注解，支持只读 SpEL 动态键、非阻塞 `LockNotAcquiredException` / 等待超时 `LockTimeoutException` 与定时任务 `FailStrategy.SKIP` 静默跳过，内置切面顺序与运行时活跃事务防呆护栏落实「锁外置、事务内置」；`executeWithLock`/`runWithLock`/`@Locked` 仅用于短任务，涉钱终态防重仍须由 PostgreSQL 唯一约束兜底。
+  - **`DistributedLock` 与 `@Locked`**（`cn.seedfire.kit.redis.lock.*`，`v0.5.2` 自 `SeedDistributedLock` 精简迁入）：`SET NX PX` + ULID `ownerToken` 原子解锁/续租、`System.nanoTime()` 单调时钟等待重试（`[0, 60s]`）、`LockHandle` 幂等 `close()`；新增零 AspectJ 声明式 `@Locked` 注解，支持只读 SpEL 动态键（启动期校验未知变量/漏写 `#`/不可代理修饰符，运行期拦截 `'order:' + #nullId` 空分段拼接）、非阻塞 `LockNotAcquiredException` / 等待超时 `LockTimeoutException`（提供 `userMessage()` 安全区分前端提示与内部 `lockName`）与定时任务 `FailStrategy.SKIP` 静默跳过，内置切面顺序与运行时活跃事务防呆护栏落实「锁外置、事务内置」；`executeWithLock`/`runWithLock`/`@Locked` 仅用于短任务，涉钱终态防重仍须由 PostgreSQL 唯一约束兜底。
   - **`SeedReplayStore`**：默认 11 分钟安全 TTL 的开放 API Nonce 原子去重（`tryAcquireNonce`）与 JWT `jti` 撤销（`revokeToken(AuthPrincipal)` 拒绝空 `tokenId`/`expireAt`、不反写已过期令牌、亚毫秒正 TTL 向上取整 `1ms`）。
   - **`SeedIdempotencyStore`**：单 Key 三态幂等状态机（`ACQUIRED` / `IN_PROGRESS` / `COMPLETED`），提供 `tryStart` / `renew` / `complete`（UTF-8 载荷上限 64KB，`null` 归一 `""`） / `release`；涉钱终态仍以数据库唯一约束为真相源。
   - **`SeedSlidingWindowRateLimiter`**：基于 Redis 服务端 `TIME` + `ZSET` 的原子滑动窗口限流，支持 `permits > 1` 的精确 `remaining` 与 `retryAfter` 计算及 `reset`。
 
 ```java
 // 1. 声明式 @Locked（与 @Transactional 同用时，切面自动保证：先抢锁 -> 开启事务 -> 事务提交/回滚 -> 释放锁）
-@Locked(key = "'bill:approve:' + #billId", leaseTime = "30s", waitTime = "3s")
+@Locked(key = "'bill:approve:' + #billId", leaseTime = "30s", waitTime = "3s", message = "账单正在审批中，请勿重复提交")
 @Transactional
 public void approveBill(long billId) {
     // 业务状态机流转（切忌在外层 @Transactional 内调用内层 @Locked 方法，避免锁提前释放或占着连接等锁）
@@ -248,7 +248,15 @@ public void runDailyReconcile() {
     // 短任务防重执行（若任务耗时可能接近 leaseTime，请改用 DistributedLock.tryLock + 显式 renew）
 }
 
-// 3. 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500
+// 3. Web 服务全局异常映射（在业务 AppExceptionHandler 中将抢锁冲突映射为 409，避免泄露内部 lockName）
+@ExceptionHandler(LockAcquireException.class)
+public ResponseEntity<ApiResponse<Void>> handleLockAcquire(LockAcquireException ex) {
+    String prompt = ex.userMessage() != null ? ex.userMessage() : "操作正在处理中，请勿重复提交";
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(ApiResponse.error(CommonErrorCodes.CONFLICT, prompt));
+}
+
+// 4. 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500
 @Override
 protected boolean tryAcquireNonce(String appKey, String nonce) {
     try {

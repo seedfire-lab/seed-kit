@@ -11,6 +11,7 @@ import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -22,6 +23,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.core.type.AnnotationMetadata;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import cn.seedfire.kit.redis.SeedRedisAutoConfiguration;
 
@@ -43,6 +45,7 @@ import cn.seedfire.kit.redis.SeedRedisAutoConfiguration;
  */
 @AutoConfiguration(after = SeedRedisAutoConfiguration.class)
 @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+@ConditionalOnClass(StringRedisTemplate.class)
 @ConditionalOnBean(DistributedLock.class)
 @ConditionalOnProperty(prefix = "seed.redis.lock", name = "enabled", havingValue = "true", matchIfMissing = true)
 @Import(SeedDistributedLockAutoConfiguration.AutoProxyCreatorRegistrar.class)

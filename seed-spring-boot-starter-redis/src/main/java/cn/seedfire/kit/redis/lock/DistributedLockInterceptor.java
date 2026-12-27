@@ -26,11 +26,11 @@ final class DistributedLockInterceptor implements MethodInterceptor {
     private static final String TX_SYNC_MANAGER_CLASS =
             "org.springframework.transaction.support.TransactionSynchronizationManager";
 
-    private final DistributedLockMetadataResolver metadataResolver;
-    private final DistributedLockKeyResolver keyResolver;
-    private final ObjectProvider<DistributedLock> lockProvider;
-    private final TxGuardMode txGuardMode;
-    private final boolean springTxPresent;
+    private final DistributedLockMetadataResolver metadataResolver;    // 注解元数据解析与缓存
+    private final DistributedLockKeyResolver keyResolver;              // 动态业务锁名解析器
+    private final ObjectProvider<DistributedLock> lockProvider;        // 延迟解析锁客户端防提前实例化
+    private final TxGuardMode txGuardMode;                             // 活跃事务内加锁检测策略
+    private final boolean springTxPresent;                             // 类路径是否存在 spring-tx
 
     DistributedLockInterceptor(
             DistributedLockMetadataResolver metadataResolver,
@@ -93,16 +93,10 @@ final class DistributedLockInterceptor implements MethodInterceptor {
             return null;
         }
         if (metadata.waitTime().isZero()) {
-            String message = metadata.customMessage().isEmpty()
-                    ? "Failed to acquire distributed lock '" + lockName + "'"
-                    : metadata.customMessage();
-            throw new LockNotAcquiredException(lockName, message);
+            throw LockNotAcquiredException.of(lockName, metadata.customMessage());
         }
-        String defaultMessage = Thread.currentThread().isInterrupted()
-                ? "Interrupted while waiting for distributed lock '" + lockName + "'"
-                : "Timed out after " + metadata.waitTime() + " waiting for distributed lock '" + lockName + "'";
-        String message = metadata.customMessage().isEmpty() ? defaultMessage : metadata.customMessage();
-        throw new LockTimeoutException(lockName, metadata.waitTime(), message);
+        throw LockTimeoutException.of(
+                lockName, metadata.waitTime(), Thread.currentThread().isInterrupted(), metadata.customMessage());
     }
 
     /** 类路径物理隔离探针，避免无 {@code spring-tx} 依赖时触发 {@code NoClassDefFoundError}。 */
