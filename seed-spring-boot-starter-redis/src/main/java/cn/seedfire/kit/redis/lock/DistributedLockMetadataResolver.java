@@ -24,7 +24,7 @@ import org.springframework.util.ClassUtils;
 /**
  * {@link Locked} 注解元数据解析器与缓存（按 {@code (Method, userClass)} 复合键缓存）。
  *
- * <p>在解析阶段集中完成代理可行性校验（拦截 {@code private}/{@code static} 及无接口契约的 {@code final} 类/方法）、
+ * <p>在解析阶段集中完成代理可行性校验（拦截 {@code private}/{@code static} 及 {@code final} 类/方法）、
  * 时长范围与基本类型 {@code SKIP} 校验、疑似漏写 {@code '#'} 静态键检测以及 SpEL 参数变量名静态校验，
  * 确保配置错误在应用启动期直接 fail-fast。
  */
@@ -114,26 +114,10 @@ final class DistributedLockMetadataResolver {
             throw new IllegalStateException(
                     "@Locked cannot be applied to private method on " + methodDisplay);
         }
-        if ((Modifier.isFinal(modifiers) || Modifier.isFinal(userClass.getModifiers()))
-                && !isDeclaredOnImplementedInterface(specificMethod, userClass)) {
+        if (Modifier.isFinal(modifiers) || Modifier.isFinal(userClass.getModifiers())) {
             throw new IllegalStateException(
-                    "@Locked cannot be applied to unproxyable final class or method without an interface contract on "
-                            + methodDisplay);
+                    "@Locked cannot be applied to unproxyable final class or method on " + methodDisplay);
         }
-    }
-
-    private static boolean isDeclaredOnImplementedInterface(Method specificMethod, Class<?> userClass) {
-        if (!Modifier.isPublic(specificMethod.getModifiers())) {
-            return false;
-        }
-        String name = specificMethod.getName();
-        Class<?>[] paramTypes = specificMethod.getParameterTypes();
-        for (Class<?> iface : ClassUtils.getAllInterfacesForClassAsSet(userClass)) {
-            if (ClassUtils.hasMethod(iface, name, paramTypes)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String[] resolveParameterNames(Method sourceMethod, Method specificMethod, Method declaredMethod) {

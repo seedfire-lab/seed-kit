@@ -350,6 +350,7 @@ class LockedAnnotationTest {
 
                     service.defaultMethodKey();
                     service.staticKey();
+                    service.billByLongId(42L);
                     service.recordAndSuperclassKey(new ChildPayload("TENANT-1", "REC-99"));
                     service.mapAndListKey(Map.of("tenant", "M1"), List.of("ITEM-7"));
                     service.elvisFallbackKey(null);
@@ -367,6 +368,7 @@ class LockedAnnotationTest {
                     assertThat(events).contains(
                             "lock.acquire:seedpay:lock:KeyResolutionService:defaultMethodKey",
                             "lock.acquire:seedpay:lock:reconcile:daily",
+                            "lock.acquire:seedpay:lock:bill:42",
                             "lock.acquire:seedpay:lock:TENANT-1:REC-99",
                             "lock.acquire:seedpay:lock:M1:ITEM-7",
                             "lock.acquire:seedpay:lock:elvis:guest",
@@ -449,10 +451,10 @@ class LockedAnnotationTest {
                 .run(context -> {
                     FailureStrategyService service = context.getBean(FailureStrategyService.class);
 
-                    // Explicit custom message -> exposed in both getMessage() and userMessage()
+                    // Explicit custom message -> getMessage() retains server diagnostics, userMessage() holds prompt
                     assertThatThrownBy(() -> service.nonBlocking("contended-key"))
                             .isInstanceOf(LockNotAcquiredException.class)
-                            .hasMessage("custom busy message")
+                            .hasMessageContaining("Failed to acquire distributed lock 'contended-key'")
                             .satisfies(ex -> {
                                 LockAcquireException lockEx = (LockAcquireException) ex;
                                 assertThat(lockEx.lockName()).isEqualTo("contended-key");
@@ -616,6 +618,16 @@ class LockedAnnotationTest {
         this.baseRunner
                 .withBean(StringRedisTemplate.class, redis::template)
                 .withBean(InvalidFinalMethodLockedService.class)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("unproxyable final class or method");
+                });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withBean(InvalidFinalInterfaceMethodLockedService.class)
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure())
@@ -850,6 +862,10 @@ class LockedAnnotationTest {
         public void staticKey() {
         }
 
+        @Locked(key = "'bill:' + #billId")
+        public void billByLongId(long billId) {
+        }
+
         @Locked(key = "'order:' + #orderId")
         public void prefixedKey(String orderId) {
         }
@@ -1007,6 +1023,19 @@ class LockedAnnotationTest {
 
         @Locked(key = "final:job")
         public final void finalStep() {
+        }
+    }
+
+    interface FinalMethodContract {
+
+        @Locked(key = "final:iface:job")
+        void finalInterfaceStep();
+    }
+
+    static class InvalidFinalInterfaceMethodLockedService implements FinalMethodContract {
+
+        @Override
+        public final void finalInterfaceStep() {
         }
     }
 }

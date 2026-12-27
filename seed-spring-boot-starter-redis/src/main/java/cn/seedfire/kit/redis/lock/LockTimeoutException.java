@@ -29,13 +29,10 @@ public class LockTimeoutException extends LockAcquireException {
     }
 
     static LockTimeoutException of(String lockName, Duration waitTime, boolean interrupted, String customMessage) {
-        if (customMessage == null || customMessage.isEmpty()) {
-            String defaultMessage = interrupted
-                    ? "Interrupted while waiting for distributed lock '" + lockName + "'"
-                    : "Timed out after " + waitTime + " waiting for distributed lock '" + lockName + "'";
-            return new LockTimeoutException(lockName, waitTime, defaultMessage, (String) null);
-        }
-        return new LockTimeoutException(lockName, waitTime, customMessage, customMessage);
+        String diagnosticMessage = interrupted
+                ? "Interrupted while waiting for distributed lock '" + lockName + "'"
+                : "Timed out after " + waitTime + " waiting for distributed lock '" + lockName + "'";
+        return new LockTimeoutException(lockName, waitTime, diagnosticMessage, customMessage);
     }
 
     /** 返回本次等待抢锁配置的最大等待时长。 */

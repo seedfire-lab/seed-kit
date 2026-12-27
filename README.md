@@ -253,7 +253,7 @@ public void runDailyReconcile() {
 public ResponseEntity<ApiResponse<Void>> handleLockAcquire(LockAcquireException ex) {
     String prompt = ex.userMessage() != null ? ex.userMessage() : "操作正在处理中，请勿重复提交";
     return ResponseEntity.status(HttpStatus.CONFLICT)
-            .body(ApiResponse.error(CommonErrorCodes.CONFLICT, prompt));
+            .body(ApiResponse.error(CommonErrorCodes.CONFLICT, prompt, null));
 }
 
 // 4. 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500

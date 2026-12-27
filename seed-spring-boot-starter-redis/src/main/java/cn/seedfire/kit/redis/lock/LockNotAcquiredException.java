@@ -22,10 +22,7 @@ public class LockNotAcquiredException extends LockAcquireException {
     }
 
     static LockNotAcquiredException of(String lockName, String customMessage) {
-        if (customMessage == null || customMessage.isEmpty()) {
-            return new LockNotAcquiredException(
-                    lockName, "Failed to acquire distributed lock '" + lockName + "'", (String) null);
-        }
-        return new LockNotAcquiredException(lockName, customMessage, customMessage);
+        String diagnosticMessage = "Failed to acquire distributed lock '" + lockName + "'";
+        return new LockNotAcquiredException(lockName, diagnosticMessage, customMessage);
     }
 }
