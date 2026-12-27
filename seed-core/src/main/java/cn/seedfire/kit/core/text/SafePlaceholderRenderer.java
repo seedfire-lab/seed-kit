@@ -6,7 +6,6 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -26,18 +25,16 @@ public final class SafePlaceholderRenderer {
     /** 默认占位符脱敏掩码。 */
     public static final String DEFAULT_MASK = "***";
 
-    private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("\\$\\{([a-zA-Z0-9_]+)}");
+    private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("\\$\\{([a-zA-Z0-9_]+)}");    // 简单变量占位符正则
 
     private SafePlaceholderRenderer() {
     }
 
-    /**
-     * 渲染结果：同时携带真实发送文本与可安全落库的脱敏文本。
-     *
-     * @param renderedText 真实渲染结果
-     * @param maskedText   审计/日志留存文本（当 {@code maskValues=false} 时与 {@code renderedText} 相同）
-     */
-    public record RenderResult(String renderedText, String maskedText) {
+    /** 渲染结果：同时携带真实发送文本与可安全落库的脱敏文本。 */
+    public record RenderResult(
+            String renderedText,    // 真实渲染结果
+            String maskedText       // 审计/日志留存文本（maskValues=false 时与 renderedText 相同）
+    ) {
     }
 
     /** 便捷渲染纯文本模板（不做 HTML 转义）。 */
@@ -75,57 +72,62 @@ public final class SafePlaceholderRenderer {
         Objects.requireNonNull(template, "template must not be null");
         Objects.requireNonNull(allowedVariables, "allowedVariables must not be null");
 
-        Set<String> allowed = new HashSet<>(allowedVariables);
+        Set<String> allowedVariableSet = new HashSet<>(allowedVariables);
         Map<String, ?> safeParams = params == null ? Collections.emptyMap() : params;
 
-        Matcher matcher = PLACEHOLDER_PATTERN.matcher(template);
-        StringBuilder rendered = new StringBuilder(template.length() + 32);
-        StringBuilder masked = new StringBuilder(template.length() + 32);
+        var matcher = PLACEHOLDER_PATTERN.matcher(template);
+        var renderedBuilder = new StringBuilder(template.length() + 32);
+        var maskedBuilder = new StringBuilder(template.length() + 32);
         int lastEnd = 0;
 
+        // 单趟手工切片替换，杜绝二次展开与转义异常
         while (matcher.find()) {
-            String literal = template.substring(lastEnd, matcher.start());
-            rendered.append(literal);
-            masked.append(literal);
+            var literalChunk = template.substring(lastEnd, matcher.start());
+            renderedBuilder.append(literalChunk);
+            maskedBuilder.append(literalChunk);
 
-            String varName = matcher.group(1);
-            if (!allowed.contains(varName)) {
-                throw new IllegalArgumentException("Placeholder variable is not allowed: " + varName);
-            }
-            Object rawValue = safeParams.get(varName);
-            if (rawValue == null) {
-                throw new IllegalArgumentException("Missing value for placeholder variable: " + varName);
-            }
-
-            String value = String.valueOf(rawValue);
-            String renderedValue = escapeHtml ? escapeHtml(value) : value;
-            rendered.append(renderedValue);
-            masked.append(maskValues ? DEFAULT_MASK : renderedValue);
+            var rawValue = requireAllowedValue(matcher.group(1), allowedVariableSet, safeParams);
+            var renderedValue = escapeHtml ? escapeHtml(rawValue) : rawValue;
+            renderedBuilder.append(renderedValue);
+            maskedBuilder.append(maskValues ? DEFAULT_MASK : renderedValue);
 
             lastEnd = matcher.end();
         }
 
         if (lastEnd < template.length()) {
-            String tail = template.substring(lastEnd);
-            rendered.append(tail);
-            masked.append(tail);
+            var tailChunk = template.substring(lastEnd);
+            renderedBuilder.append(tailChunk);
+            maskedBuilder.append(tailChunk);
         }
-        return new RenderResult(rendered.toString(), masked.toString());
+        return new RenderResult(renderedBuilder.toString(), maskedBuilder.toString());
+    }
+
+    private static String requireAllowedValue(String variableName,
+                                              Set<String> allowedVariableSet,
+                                              Map<String, ?> safeParams) {
+        if (!allowedVariableSet.contains(variableName)) {
+            throw new IllegalArgumentException("Placeholder variable is not allowed: " + variableName);
+        }
+        Object rawValue = safeParams.get(variableName);
+        if (rawValue == null) {
+            throw new IllegalArgumentException("Missing value for placeholder variable: " + variableName);
+        }
+        return String.valueOf(rawValue);
     }
 
     private static String escapeHtml(String value) {
-        StringBuilder sb = new StringBuilder(value.length() + 16);
+        var escapedBuilder = new StringBuilder(value.length() + 16);
         for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '&' -> sb.append("&amp;");
-                case '<' -> sb.append("&lt;");
-                case '>' -> sb.append("&gt;");
-                case '"' -> sb.append("&quot;");
-                case '\'' -> sb.append("&#39;");
-                default -> sb.append(c);
+            char ch = value.charAt(i);
+            switch (ch) {
+                case '&' -> escapedBuilder.append("&amp;");
+                case '<' -> escapedBuilder.append("&lt;");
+                case '>' -> escapedBuilder.append("&gt;");
+                case '"' -> escapedBuilder.append("&quot;");
+                case '\'' -> escapedBuilder.append("&#39;");
+                default -> escapedBuilder.append(ch);
             }
         }
-        return sb.toString();
+        return escapedBuilder.toString();
     }
 }

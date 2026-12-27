@@ -13,11 +13,9 @@ import java.util.Arrays;
  */
 public final class CidrRule {
 
-    private final byte[] network;
-
-    private final int prefixBits;
-
-    private final String canonical;
+    private final byte[] network;     // 主机位已归零的网络地址字节（4 字节 IPv4 或 16 字节 IPv6）
+    private final int prefixBits;     // 前缀掩码位数（IPv4: 0..32，IPv6: 0..128）
+    private final String canonical;   // 规范化 CIDR 文本表示
 
     private CidrRule(byte[] network, int prefixBits, String canonical) {
         this.network = network;
@@ -29,85 +27,67 @@ public final class CidrRule {
      * 解析单 IP 或 CIDR 网段字符串。
      *
      * @param ipCidr 单 IP 或 CIDR（如 {@code 127.0.0.1}、{@code 192.168.1.0/24}、{@code ::1}）
+     * @return 解析后的不可变匹配规则
      * @throws IllegalArgumentException 输入为空或格式非法时抛出
      */
     public static CidrRule parse(String ipCidr) {
-        CidrRule rule = tryParse(ipCidr);
-        if (rule == null) {
+        var parsedRule = tryParse(ipCidr);
+        if (parsedRule == null) {
             throw new IllegalArgumentException("Invalid IP or CIDR rule: " + ipCidr);
         }
-        return rule;
+        return parsedRule;
     }
 
-    /**
-     * 尝试解析单 IP 或 CIDR 网段字符串，格式非法时返回 {@code null}。
-     */
+    /** 尝试解析单 IP 或 CIDR 网段字符串，格式非法时返回 {@code null}。 */
     public static CidrRule tryParse(String ipCidr) {
         if (ipCidr == null || ipCidr.isBlank()) {
             return null;
         }
-        String trimmed = ipCidr.trim();
-        int slash = trimmed.indexOf('/');
-        String addressPart = slash < 0 ? trimmed : trimmed.substring(0, slash).trim();
-        InetAddress networkAddr = IpAddresses.parse(addressPart);
-        if (networkAddr == null) {
+        var trimmedInput = ipCidr.trim();
+        int slashIndex = trimmedInput.indexOf('/');
+        var addressPart = slashIndex < 0 ? trimmedInput : trimmedInput.substring(0, slashIndex).trim();
+
+        // 解析基础 IP 字面量（不触发 DNS 查询）
+        InetAddress networkAddress = IpAddresses.parse(addressPart);
+        if (networkAddress == null) {
             return null;
         }
-        byte[] networkBytes = networkAddr.getAddress();
+        byte[] networkBytes = networkAddress.getAddress();
         int maxBits = networkBytes.length * 8;
-        int prefix = maxBits;
-        if (slash >= 0) {
-            String prefixPart = trimmed.substring(slash + 1).trim();
-            if (prefixPart.isEmpty()) {
-                return null;
-            }
-            try {
-                prefix = Integer.parseInt(prefixPart);
-            } catch (NumberFormatException ex) {
-                return null;
-            }
-            if (prefix < 0 || prefix > maxBits) {
-                return null;
-            }
+
+        // 解析并校验前缀位数
+        int parsedPrefixBits = slashIndex < 0
+                ? maxBits
+                : parsePrefixBits(trimmedInput.substring(slashIndex + 1).trim(), maxBits);
+        if (parsedPrefixBits < 0) {
+            return null;
         }
-        // 清零主机位，保证等价网段的 canonical / equals / hashCode 严格一致
-        int fullBytes = prefix / 8;
-        int remainingBits = prefix % 8;
-        if (remainingBits > 0) {
-            int mask = (0xFF << (8 - remainingBits)) & 0xFF;
-            networkBytes[fullBytes] = (byte) (networkBytes[fullBytes] & mask);
-            for (int i = fullBytes + 1; i < networkBytes.length; i++) {
-                networkBytes[i] = 0;
-            }
-        } else {
-            for (int i = fullBytes; i < networkBytes.length; i++) {
-                networkBytes[i] = 0;
-            }
-        }
-        String canonicalHost;
+
+        // 清零主机位并生成规范化表示
+        zeroHostBits(networkBytes, parsedPrefixBits);
         try {
-            canonicalHost = InetAddress.getByAddress(networkBytes).getHostAddress();
+            var canonicalHost = InetAddress.getByAddress(networkBytes).getHostAddress();
+            return new CidrRule(networkBytes, parsedPrefixBits, canonicalHost + "/" + parsedPrefixBits);
         } catch (UnknownHostException ex) {
             return null;
         }
-        return new CidrRule(networkBytes, prefix, canonicalHost + "/" + prefix);
     }
 
     /** 判断字节形式 IP 地址（4 字节 IPv4 或 16 字节 IPv6）是否命中本规则。 */
     public boolean matches(byte[] address) {
-        if (address == null || address.length != network.length) {
+        if (address == null || address.length != this.network.length) {
             return false;
         }
-        int fullBytes = prefixBits / 8;
-        int remainingBits = prefixBits % 8;
+        int fullBytes = this.prefixBits / 8;
+        int remainingBits = this.prefixBits % 8;
         for (int i = 0; i < fullBytes; i++) {
-            if (address[i] != network[i]) {
+            if (address[i] != this.network[i]) {
                 return false;
             }
         }
         if (remainingBits > 0) {
             int mask = (0xFF << (8 - remainingBits)) & 0xFF;
-            return (address[fullBytes] & mask) == (network[fullBytes] & mask);
+            return (address[fullBytes] & mask) == (this.network[fullBytes] & mask);
         }
         return true;
     }
@@ -119,40 +99,67 @@ public final class CidrRule {
 
     /** 判断字符串 IP 字面量是否命中本规则（非法 IP 返回 {@code false}；热路径建议复用已解析的 {@code byte[]}）。 */
     public boolean matches(String ipLiteral) {
-        InetAddress addr = IpAddresses.parse(ipLiteral);
-        return addr != null && matches(addr.getAddress());
+        InetAddress parsedAddress = IpAddresses.parse(ipLiteral);
+        return parsedAddress != null && matches(parsedAddress.getAddress());
     }
 
     /** 返回前缀掩码位数（IPv4 为 {@code 0..32}，IPv6 为 {@code 0..128}）。 */
     public int prefixBits() {
-        return prefixBits;
+        return this.prefixBits;
     }
 
     /** 返回主机位归零后的规范化 CIDR 字符串表示。 */
     public String canonical() {
-        return canonical;
+        return this.canonical;
     }
 
     @Override
-    public boolean equals(Object o) {
-        if (this == o) {
+    public boolean equals(Object other) {
+        if (this == other) {
             return true;
         }
-        if (!(o instanceof CidrRule that)) {
+        if (!(other instanceof CidrRule that)) {
             return false;
         }
-        return prefixBits == that.prefixBits && Arrays.equals(network, that.network);
+        return this.prefixBits == that.prefixBits && Arrays.equals(this.network, that.network);
     }
 
     @Override
     public int hashCode() {
-        int result = Arrays.hashCode(network);
-        result = 31 * result + prefixBits;
+        int result = Arrays.hashCode(this.network);
+        result = 31 * result + this.prefixBits;
         return result;
     }
 
     @Override
     public String toString() {
-        return canonical;
+        return this.canonical;
+    }
+
+    private static int parsePrefixBits(String prefixPart, int maxBits) {
+        if (prefixPart.isEmpty()) {
+            return -1;
+        }
+        try {
+            int prefix = Integer.parseInt(prefixPart);
+            return (prefix < 0 || prefix > maxBits) ? -1 : prefix;
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
+    }
+
+    /** 清零前缀之外的主机位，保证等价网段的 canonical / equals / hashCode 严格一致。 */
+    private static void zeroHostBits(byte[] networkBytes, int prefixBits) {
+        int fullBytes = prefixBits / 8;
+        int remainingBits = prefixBits % 8;
+        int zeroStartIndex = fullBytes;
+        if (remainingBits > 0) {
+            int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+            networkBytes[fullBytes] = (byte) (networkBytes[fullBytes] & mask);
+            zeroStartIndex = fullBytes + 1;
+        }
+        for (int i = zeroStartIndex; i < networkBytes.length; i++) {
+            networkBytes[i] = 0;
+        }
     }
 }

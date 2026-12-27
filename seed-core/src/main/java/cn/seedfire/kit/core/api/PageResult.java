@@ -12,17 +12,13 @@ import java.util.Objects;
  * <p>作为响应出参，{@code size} 仅对小于 1 的非法值保底归一为 {@link PageQuery#DEFAULT_SIZE}，
  * 不强制截断上限，避免内部大页返回时出现 {@code records.size() > size} 导致总页数自相矛盾。
  *
- * @param records 当前页记录列表（{@code null} 自动归一为空不可变列表，不允许包含 {@code null} 元素）
- * @param total   总记录数（负数自动归一为 0）
- * @param page    当前页码（1-based，小于 1 自动归一为 {@link PageQuery#DEFAULT_PAGE}）
- * @param size    每页条数（小于 1 自动归一为 {@link PageQuery#DEFAULT_SIZE}）
- * @param <T>     记录元素类型
+ * @param <T> 记录元素类型
  */
 public record PageResult<T>(
-        List<T> records,
-        long total,
-        int page,
-        int size
+        List<T> records,    // 当前页记录列表（null 自动归一为空不可变列表，不允许包含 null 元素）
+        long total,         // 总记录数（负数自动归一为 0）
+        int page,           // 当前页码（1-based，小于 1 自动归一为 PageQuery.DEFAULT_PAGE）
+        int size            // 每页条数（小于 1 自动归一为 PageQuery.DEFAULT_SIZE）
 ) {
 
     public PageResult {

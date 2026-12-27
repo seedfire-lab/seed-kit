@@ -28,16 +28,19 @@ public class IncrementalSseLineParser {
     /** 默认单行最大缓冲字节数（64KB）。 */
     public static final int DEFAULT_MAX_LINE_BYTES = 65_536;
 
-    private final int maxLineBytes;
-    private final Consumer<String> dataLineConsumer;
-    private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream(256);
+    private static final String DATA_LINE_PREFIX = "data:";    // SSE 数据行标准前缀
+    private static final String DONE_SENTINEL = "[DONE]";      // 流式终止标记载荷
 
-    private boolean lineOverflowed;
-    private boolean prevCr;
-    private Long firstChunkNano;
-    private String lastDataPayload;
-    private long dataLineCount;
-    private long overflowedLineCount;
+    private final int maxLineBytes;                                                     // 单行字节缓冲上限
+    private final Consumer<String> dataLineConsumer;                                    // 可选有效 data 载荷回调
+    private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream(256);    // 当前未结束行字节缓冲
+
+    private boolean lineOverflowed;        // 当前行是否已超出字节上限
+    private boolean prevCr;                // 上一字节是否为 CR（用于吸收 CRLF 中的 LF）
+    private Long firstChunkNano;           // 首个非空分块到达时的单调纳秒时间戳
+    private String lastDataPayload;        // 最近一条有效 data 载荷
+    private long dataLineCount;            // 累计有效 data 行数
+    private long overflowedLineCount;      // 累计因超长被丢弃的行数
 
     /** 使用默认 64KB 单行上限构建解析器。 */
     public IncrementalSseLineParser() {
@@ -84,77 +87,88 @@ public class IncrementalSseLineParser {
         if (readOnlySlice == null || !readOnlySlice.hasRemaining()) {
             return;
         }
-        if (firstChunkNano == null) {
-            firstChunkNano = System.nanoTime();
+        if (this.firstChunkNano == null) {
+            this.firstChunkNano = System.nanoTime();
         }
         while (readOnlySlice.hasRemaining()) {
-            byte b = readOnlySlice.get();
-            if (b == '\n') {
-                if (prevCr) {
-                    prevCr = false;
+            byte currentByte = readOnlySlice.get();
+            if (currentByte == '\n') {
+                if (this.prevCr) {
+                    this.prevCr = false;
                     continue;
                 }
                 flushCurrentLine();
-            } else if (b == '\r') {
+            } else if (currentByte == '\r') {
                 flushCurrentLine();
-                prevCr = true;
+                this.prevCr = true;
             } else {
-                prevCr = false;
-                if (lineBuffer.size() < maxLineBytes) {
-                    lineBuffer.write(b);
-                } else {
-                    lineOverflowed = true;
-                }
+                this.prevCr = false;
+                appendToLineBuffer(currentByte);
             }
         }
     }
 
     /** 流结束时冲刷末尾可能未带换行符的残留行。 */
     public void finish() {
-        prevCr = false;
-        if (lineBuffer.size() > 0 || lineOverflowed) {
+        this.prevCr = false;
+        if (this.lineBuffer.size() > 0 || this.lineOverflowed) {
             flushCurrentLine();
         }
     }
 
-    private void flushCurrentLine() {
-        if (lineOverflowed) {
-            overflowedLineCount++;
-        } else if (lineBuffer.size() > 0) {
-            String line = lineBuffer.toString(StandardCharsets.UTF_8);
-            if (line.startsWith("data:")) {
-                String rawPayload = line.substring(5);
-                String payload = rawPayload.startsWith(" ") ? rawPayload.substring(1) : rawPayload;
-                if (!payload.isBlank() && !"[DONE]".equals(payload.trim())) {
-                    lastDataPayload = payload;
-                    dataLineCount++;
-                    if (dataLineConsumer != null) {
-                        dataLineConsumer.accept(payload);
-                    }
-                }
-            }
-        }
-        lineBuffer.reset();
-        lineOverflowed = false;
-    }
-
     /** 首个非空分块到达时的纳秒时间戳（未收到分块时为 {@code null}）。 */
     public Long firstChunkNano() {
-        return firstChunkNano;
+        return this.firstChunkNano;
     }
 
     /** 最近一条非 {@code [DONE]} 的 {@code data:} 载荷。 */
     public String lastDataPayload() {
-        return lastDataPayload;
+        return this.lastDataPayload;
     }
 
     /** 累计解析到的有效 {@code data:} 行数（不含 {@code [DONE]} 与空行）。 */
     public long dataLineCount() {
-        return dataLineCount;
+        return this.dataLineCount;
     }
 
     /** 因超出 {@code maxLineBytes} 上限而被安全丢弃的行数。 */
     public long overflowedLineCount() {
-        return overflowedLineCount;
+        return this.overflowedLineCount;
+    }
+
+    // ---------- 内部行缓冲与载荷分发 ----------
+
+    private void appendToLineBuffer(byte currentByte) {
+        if (this.lineBuffer.size() < this.maxLineBytes) {
+            this.lineBuffer.write(currentByte);
+        } else {
+            this.lineOverflowed = true;
+        }
+    }
+
+    private void flushCurrentLine() {
+        if (this.lineOverflowed) {
+            this.overflowedLineCount++;
+        } else if (this.lineBuffer.size() > 0) {
+            handleDecodedLine(this.lineBuffer.toString(StandardCharsets.UTF_8));
+        }
+        this.lineBuffer.reset();
+        this.lineOverflowed = false;
+    }
+
+    private void handleDecodedLine(String line) {
+        if (!line.startsWith(DATA_LINE_PREFIX)) {
+            return;
+        }
+        var rawPayload = line.substring(DATA_LINE_PREFIX.length());
+        var payload = rawPayload.startsWith(" ") ? rawPayload.substring(1) : rawPayload;
+        if (payload.isBlank() || DONE_SENTINEL.equals(payload.trim())) {
+            return;
+        }
+        this.lastDataPayload = payload;
+        this.dataLineCount++;
+        if (this.dataLineConsumer != null) {
+            this.dataLineConsumer.accept(payload);
+        }
     }
 }

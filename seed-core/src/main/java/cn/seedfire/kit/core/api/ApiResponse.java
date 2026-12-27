@@ -9,19 +9,14 @@ import java.time.Instant;
  * {@code traceId}、{@code timestamp}（包含 {@code null} 值）。
  * 辅助判断方法命名为 {@link #success()} 而非 {@code isOk()}，避免 Jackson 将其误序列化为额外字段。
  *
- * @param code      语义化状态码（成功固定为 {@link CommonErrorCodes#OK}）
- * @param message   面向调用方的简明提示文案（默认成功文案为 {@code "OK"}）
- * @param data      业务数据载荷（可为 {@code null}；错误场景可承载字段校验错误等轻量明细）
- * @param traceId   全链路追踪 ID（可为 {@code null}；Servlet 场景可由响应增强自动补齐）
- * @param timestamp 响应生成时间戳（UTC {@link Instant}）
- * @param <T>       业务载荷类型
+ * @param <T> 业务载荷类型
  */
 public record ApiResponse<T>(
-        String code,
-        String message,
-        T data,
-        String traceId,
-        Instant timestamp
+        String code,          // 语义化状态码（成功固定为 CommonErrorCodes.OK）
+        String message,       // 面向调用方的简明提示文案（默认成功文案为 "OK"）
+        T data,               // 业务数据载荷（可为 null；错误场景可承载字段校验错误等轻量明细）
+        String traceId,       // 全链路追踪 ID（可为 null；Servlet 场景可由响应增强自动补齐）
+        Instant timestamp     // 响应生成时间戳（UTC Instant）
 ) {
 
     /** 默认成功提示文案。 */

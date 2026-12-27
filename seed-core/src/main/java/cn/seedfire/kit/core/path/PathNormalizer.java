@@ -27,16 +27,15 @@ public final class PathNormalizer {
     /** 转换为安全缓存/限流键片段时的默认最大长度。 */
     public static final int DEFAULT_MAX_KEY_LENGTH = 128;
 
-    private static final int HASH_SUFFIX_LENGTH = 13; // "#" + 12 hex chars
+    private static final int HASH_HEX_LENGTH = 12;                      // 超长路径防碰撞摘要长度
+    private static final int HASH_SUFFIX_LENGTH = 1 + HASH_HEX_LENGTH;  // "#" + 12 位十六进制摘要总长度
+    private static final int MAX_EXTENSION_LENGTH = 10;                 // 合法静态资源扩展名最大长度
 
-    private static final Pattern PURE_DIGITS = Pattern.compile("^\\d+$");
-
+    private static final Pattern PURE_DIGITS = Pattern.compile("^\\d+$");                                                              // 纯数字 ID 段
     private static final Pattern UUID_PATTERN = Pattern.compile(
-            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
-
-    private static final Pattern HEX_PATTERN = Pattern.compile("^[0-9a-fA-F]{16,64}$");
-
-    private static final Pattern ULID_PATTERN = Pattern.compile("^[0-9A-HJKMNP-TV-Z]{26}$");
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");                                          // 标准 UUID 段
+    private static final Pattern HEX_PATTERN = Pattern.compile("^[0-9a-fA-F]{16,64}$");                                                // 长十六进制摘要/密钥段
+    private static final Pattern ULID_PATTERN = Pattern.compile("^[0-9A-HJKMNP-TV-Z]{26}$");                                           // 26 位 ULID 段
 
     private PathNormalizer() {
     }
@@ -61,24 +60,29 @@ public final class PathNormalizer {
      * @param rawPath            原始路径
      * @param treatAsStaticAsset 是否按静态资源执行目录 + 扩展名折叠
      * @param maxLength          结果最大长度（严格保证输出长度 {@code <= maxLength}）
+     * @return 归并且长度受控的路径
      */
     public static String normalize(String rawPath, boolean treatAsStaticAsset, int maxLength) {
-        String cleaned = cleanSlashes(rawPath);
-        if ("/".equals(cleaned)) {
+        var cleanedPath = cleanSlashes(rawPath);
+        if ("/".equals(cleanedPath)) {
             return boundLength("/", maxLength);
         }
+
+        // 静态资源优先按目录 + 扩展名折叠
         if (treatAsStaticAsset) {
-            String collapsed = collapseStaticPath(cleaned);
-            if (collapsed != null) {
-                return boundLength(collapsed, maxLength);
+            var collapsedStaticPath = collapseStaticPath(cleanedPath);
+            if (collapsedStaticPath != null) {
+                return boundLength(collapsedStaticPath, maxLength);
             }
         }
-        String[] segments = cleaned.substring(1).split("/");
-        StringBuilder sb = new StringBuilder(cleaned.length());
-        for (String seg : segments) {
-            sb.append('/').append(normalizeSegment(seg));
+
+        // 常规接口路径逐段执行启发式占位符归并
+        String[] segments = cleanedPath.substring(1).split("/");
+        var normalizedBuilder = new StringBuilder(cleanedPath.length());
+        for (String segment : segments) {
+            normalizedBuilder.append('/').append(normalizeSegment(segment));
         }
-        return boundLength(sb.toString(), maxLength);
+        return boundLength(normalizedBuilder.toString(), maxLength);
     }
 
     /** 合并连续的 {@code //}，补齐前导 {@code /}，并去掉非根路径末尾的 {@code /}。 */
@@ -86,29 +90,31 @@ public final class PathNormalizer {
         if (rawPath == null || rawPath.isBlank()) {
             return "/";
         }
-        String trimmed = rawPath.trim();
-        StringBuilder sb = new StringBuilder(trimmed.length() + 1);
-        if (trimmed.charAt(0) != '/') {
-            sb.append('/');
+        var trimmedPath = rawPath.trim();
+        var cleanedBuilder = new StringBuilder(trimmedPath.length() + 1);
+        if (trimmedPath.charAt(0) != '/') {
+            cleanedBuilder.append('/');
         }
-        boolean prevSlash = false;
-        for (int i = 0; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
-            if (c == '/') {
-                if (!prevSlash) {
-                    sb.append(c);
-                    prevSlash = true;
+
+        boolean previousWasSlash = false;
+        for (int i = 0; i < trimmedPath.length(); i++) {
+            char ch = trimmedPath.charAt(i);
+            if (ch == '/') {
+                if (!previousWasSlash) {
+                    cleanedBuilder.append(ch);
+                    previousWasSlash = true;
                 }
             } else {
-                sb.append(c);
-                prevSlash = false;
+                cleanedBuilder.append(ch);
+                previousWasSlash = false;
             }
         }
-        int len = sb.length();
-        if (len > 1 && sb.charAt(len - 1) == '/') {
-            sb.setLength(len - 1);
+
+        int resultLength = cleanedBuilder.length();
+        if (resultLength > 1 && cleanedBuilder.charAt(resultLength - 1) == '/') {
+            cleanedBuilder.setLength(resultLength - 1);
         }
-        return sb.toString();
+        return cleanedBuilder.toString();
     }
 
     /** 对单个路径段执行启发式归并（已有 {@code {...}} 占位符原样保留）。 */
@@ -137,9 +143,7 @@ public final class PathNormalizer {
         return segment;
     }
 
-    /**
-     * 提取路径末尾文件扩展名（纯小写字母与数字，长度 {@code <= 10}），无有效扩展名时返回 {@code null}。
-     */
+    /** 提取路径末尾文件扩展名（纯小写字母与数字，长度 {@code <= 10}），无有效扩展名时返回 {@code null}。 */
     public static String extractExtension(String rawPath) {
         if (rawPath == null || rawPath.isEmpty()) {
             return null;
@@ -149,17 +153,17 @@ public final class PathNormalizer {
         if (lastDot <= lastSlash || lastDot >= rawPath.length() - 1) {
             return null;
         }
-        String ext = rawPath.substring(lastDot + 1).toLowerCase(Locale.ROOT);
-        if (ext.length() > 10) {
+        var extension = rawPath.substring(lastDot + 1).toLowerCase(Locale.ROOT);
+        if (extension.length() > MAX_EXTENSION_LENGTH) {
             return null;
         }
-        for (int i = 0; i < ext.length(); i++) {
-            char c = ext.charAt(i);
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+        for (int i = 0; i < extension.length(); i++) {
+            char ch = extension.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) {
                 return null;
             }
         }
-        return ext;
+        return extension;
     }
 
     /** 按目录 + 扩展名折叠静态资源路径；根目录单文件（如 {@code /favicon.ico}）保留原名，无扩展名返回 {@code null}。 */
@@ -171,11 +175,11 @@ public final class PathNormalizer {
         if (lastSlash <= 0) {
             return cleanedPath;
         }
-        String ext = extractExtension(cleanedPath);
-        if (ext == null) {
+        var extension = extractExtension(cleanedPath);
+        if (extension == null) {
             return null;
         }
-        return cleanedPath.substring(0, lastSlash) + "/*." + ext;
+        return cleanedPath.substring(0, lastSlash) + "/*." + extension;
     }
 
     /** 将归并后的路径转为安全键片段（替换冒号与空白字符，默认上限 128 字符）。 */
@@ -185,14 +189,14 @@ public final class PathNormalizer {
 
     /** 将归并后的路径转为安全键片段（替换冒号与空白字符，严格保证输出长度 {@code <= maxLength}）。 */
     public static String toSafeKey(String normalizedPath, int maxLength) {
-        String base = (normalizedPath == null || normalizedPath.isBlank()) ? "/" : normalizedPath.trim();
-        String sanitized = base
+        var basePath = (normalizedPath == null || normalizedPath.isBlank()) ? "/" : normalizedPath.trim();
+        var sanitizedKey = basePath
                 .replace(':', '_')
                 .replace(' ', '_')
                 .replace('\r', '_')
                 .replace('\n', '_')
                 .replace('\t', '_');
-        return boundLength(sanitized, maxLength);
+        return boundLength(sanitizedKey, maxLength);
     }
 
     /**
@@ -213,14 +217,14 @@ public final class PathNormalizer {
         if (maxLength <= HASH_SUFFIX_LENGTH) {
             return value.substring(0, maxLength);
         }
-        int prefixLen = maxLength - HASH_SUFFIX_LENGTH;
-        return value.substring(0, prefixLen) + "#" + sha256ShortHex(value, 12);
+        int prefixLength = maxLength - HASH_SUFFIX_LENGTH;
+        return value.substring(0, prefixLength) + "#" + sha256ShortHex(value, HASH_HEX_LENGTH);
     }
 
-    private static boolean containsDigit(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c >= '0' && c <= '9') {
+    private static boolean containsDigit(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch >= '0' && ch <= '9') {
                 return true;
             }
         }
@@ -232,37 +236,37 @@ public final class PathNormalizer {
      * 数字位数至少 4（或至少 3 位且占比不低于 15%），避免误伤 {@code OAuth2}、{@code Sha256} 等普通接口名。
      */
     private static boolean isLongRandomToken(String segment) {
-        int len = segment.length();
-        if (len < 20) {
+        int length = segment.length();
+        if (length < 20) {
             return false;
         }
         boolean hasLetter = false;
         int digitCount = 0;
-        int hyphens = 0;
-        for (int i = 0; i < len; i++) {
-            char c = segment.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+        int hyphenCount = 0;
+        for (int i = 0; i < length; i++) {
+            char ch = segment.charAt(i);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
                 hasLetter = true;
-            } else if (c >= '0' && c <= '9') {
+            } else if (ch >= '0' && ch <= '9') {
                 digitCount++;
-            } else if (c == '-') {
-                hyphens++;
-            } else if (c != '_') {
+            } else if (ch == '-') {
+                hyphenCount++;
+            } else if (ch != '_') {
                 return false;
             }
         }
-        if (!hasLetter || hyphens > 1) {
+        if (!hasLetter || hyphenCount > 1) {
             return false;
         }
-        return digitCount >= 4 || (digitCount >= 3 && (digitCount * 100 / len) >= 15);
+        return digitCount >= 4 || (digitCount >= 3 && (digitCount * 100 / length) >= 15);
     }
 
-    private static String sha256ShortHex(String input, int hexLen) {
+    private static String sha256ShortHex(String input, int hexLength) {
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-            String full = HexFormat.of().formatHex(digest);
-            return full.substring(0, Math.min(hexLen, full.length()));
+            var digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+            var fullHex = HexFormat.of().formatHex(hashBytes);
+            return fullHex.substring(0, Math.min(hexLength, fullHex.length()));
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("JDK missing SHA-256", ex);
         }

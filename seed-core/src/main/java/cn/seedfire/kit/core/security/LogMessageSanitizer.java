@@ -31,41 +31,31 @@ public final class LogMessageSanitizer {
     /** 默认异常堆栈最大 UTF-8 字节数（4KB）。 */
     public static final int DEFAULT_MAX_STACK_TRACE_BYTES = 4096;
 
-    /** 预截断额外预留窗口字节数（512B），防止横跨截断边界的手机号/身份证/裸 JWT 被切半导致漏脱敏。 */
-    private static final int TRUNCATE_LOOKAHEAD_BYTES = 512;
+    private static final int TRUNCATE_LOOKAHEAD_BYTES = 512;    // 预截断预留窗口，防止横跨截断边界的敏感串漏脱敏
 
-    /** 显式 Authorization 头中的 Bearer / Basic 凭据（忽略大小写，无条件脱敏）。 */
     private static final Pattern AUTH_HEADER_SCHEME_PATTERN = Pattern.compile(
-            "(?i)(?<![A-Za-z0-9_])(authorization\\s*[=:]\\s*(?:Bearer|Basic)\\s+)([A-Za-z0-9\\-._~+/]+=*)");
-
-    /** 独立出现的 Bearer / Basic 凭据（大小写敏感，结合凭据形态判定避免误伤普通英文日志）。 */
+            "(?i)(?<![A-Za-z0-9_])(authorization\\s*[=:]\\s*(?:Bearer|Basic)\\s+)([A-Za-z0-9\\-._~+/]+=*)");    // Authorization 头中的 Bearer/Basic 凭据
     private static final Pattern STANDALONE_AUTH_SCHEME_PATTERN = Pattern.compile(
-            "\\b(Bearer|Basic)\\s+([A-Za-z0-9\\-._~+/]+=*)");
-
-    /** 裸 JWT（三段式 Base64URL，头部以 {@code eyJ} 开头）。 */
+            "\\b(Bearer|Basic)\\s+([A-Za-z0-9\\-._~+/]+=*)");                                                     // 独立出现的 Bearer/Basic 凭据
     private static final Pattern JWT_PATTERN = Pattern.compile(
-            "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])");
-
-    /** 中国大陆 11 位手机号（兼容可选 {@code +86} E.164 前缀，避免命中更长数字串或字母数字混合 ID）。 */
+            "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"); // 裸 JWT（三段 Base64URL）
     private static final Pattern CN_MOBILE_PATTERN = Pattern.compile(
-            "(?<![0-9A-Za-z])((?:\\+86)?1[3-9]\\d)\\d{4}(\\d{4})(?![0-9A-Za-z])");
-
-    /** 中国大陆 18 位居民身份证号（隐藏中间 8 位出生日期）。 */
+            "(?<![0-9A-Za-z])((?:\\+86)?1[3-9]\\d)\\d{4}(\\d{4})(?![0-9A-Za-z])");                                 // 中国大陆 11 位手机号（兼容 +86）
     private static final Pattern CN_ID_CARD_PATTERN = Pattern.compile(
-            "(?<![0-9A-Za-z])([1-9]\\d{5})(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(\\d{3}[\\dXx])(?![0-9A-Za-z])");
+            "(?<![0-9A-Za-z])([1-9]\\d{5})(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(\\d{3}[\\dXx])(?![0-9A-Za-z])"); // 中国大陆 18 位身份证号
 
     private static final LogMessageSanitizer DEFAULT_INSTANCE = builder().build();
 
-    private final SensitiveDataSanitizer structuredSanitizer;
-    private final String mask;
-    private final String quotedMask;
-    private final String[] sensitiveKeyArray;
-    private final Pattern kvPattern;
-    private final int maxMessageBytes;
-    private final int maxStackTraceBytes;
-    private final boolean maskPhoneNumbers;
-    private final boolean maskIdCards;
-    private final boolean maskAuthTokens;
+    private final SensitiveDataSanitizer structuredSanitizer;    // 复用的 JSON 结构化脱敏器
+    private final String mask;                                   // 脱敏替换掩码
+    private final String quotedMask;                             // 正则替换转义后的掩码
+    private final String[] sensitiveKeyArray;                    // 敏感键数组（热路径快速扫描）
+    private final Pattern kvPattern;                             // 纯文本 key=value / key: value 脱敏正则
+    private final int maxMessageBytes;                           // 日志正文最大 UTF-8 字节数
+    private final int maxStackTraceBytes;                        // 异常堆栈最大 UTF-8 字节数
+    private final boolean maskPhoneNumbers;                      // 是否启用手机号脱敏
+    private final boolean maskIdCards;                           // 是否启用身份证号脱敏
+    private final boolean maskAuthTokens;                        // 是否启用认证令牌脱敏
 
     private LogMessageSanitizer(SensitiveDataSanitizer structuredSanitizer,
                                 int maxMessageBytes,
@@ -78,17 +68,7 @@ public final class LogMessageSanitizer {
         this.quotedMask = Matcher.quoteReplacement(this.mask);
         Set<String> keys = structuredSanitizer.sensitiveKeys();
         this.sensitiveKeyArray = keys.toArray(String[]::new);
-        if (keys.isEmpty()) {
-            this.kvPattern = null;
-        } else {
-            String alternation = keys.stream()
-                    .map(Pattern::quote)
-                    .collect(Collectors.joining("|"));
-            // 支持 key=value、key: value 及单引号/双引号包裹值；若值已是脱敏后的 "Bearer ***" / "Basic ***" 则保留可读性
-            this.kvPattern = Pattern.compile(
-                    "(?i)(?<![A-Za-z0-9_])((?:" + alternation + "))(\\s*[=:]\\s*)(?!(?:Bearer|Basic)\\s+"
-                            + Pattern.quote(this.mask) + ")(?:'[^']*'|\"[^\"]*\"|[^\\s,;}\\]&\"'<>]+)");
-        }
+        this.kvPattern = compileKvPattern(keys, this.mask);
         this.maxMessageBytes = maxMessageBytes;
         this.maxStackTraceBytes = maxStackTraceBytes;
         this.maskPhoneNumbers = maskPhoneNumbers;
@@ -113,7 +93,7 @@ public final class LogMessageSanitizer {
      * @return 脱敏且长度受控的日志正文
      */
     public String sanitizeMessage(String message) {
-        return sanitizeAndTruncateUtf8(message, maxMessageBytes);
+        return sanitizeAndTruncateUtf8(message, this.maxMessageBytes);
     }
 
     /**
@@ -123,7 +103,7 @@ public final class LogMessageSanitizer {
      * @return 脱敏且长度受控的堆栈文本
      */
     public String sanitizeStackTrace(String stackTrace) {
-        return sanitizeAndTruncateUtf8(stackTrace, maxStackTraceBytes);
+        return sanitizeAndTruncateUtf8(stackTrace, this.maxStackTraceBytes);
     }
 
     /**
@@ -140,12 +120,12 @@ public final class LogMessageSanitizer {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        int preLimit = maxBytes <= Integer.MAX_VALUE - TRUNCATE_LOOKAHEAD_BYTES
+        int preTruncateLimit = maxBytes <= Integer.MAX_VALUE - TRUNCATE_LOOKAHEAD_BYTES
                 ? maxBytes + TRUNCATE_LOOKAHEAD_BYTES
                 : Integer.MAX_VALUE;
-        String bounded = truncateIfExceedsUtf8(text, preLimit);
-        String sanitized = sanitize(bounded);
-        return truncateIfExceedsUtf8(sanitized, maxBytes);
+        var boundedText = truncateIfExceedsUtf8(text, preTruncateLimit);
+        var sanitizedText = sanitize(boundedText);
+        return truncateIfExceedsUtf8(sanitizedText, maxBytes);
     }
 
     /**
@@ -160,88 +140,151 @@ public final class LogMessageSanitizer {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        int len = text.length();
+        var features = scanTextFeatures(text);
+        String sanitized = text;
+
+        // 1. JSON 键值对委托给 SensitiveDataSanitizer（仅当同时包含引号与冒号时触发）
+        if (features.hasDoubleQuote() && features.hasColon() && this.sensitiveKeyArray.length > 0) {
+            sanitized = this.structuredSanitizer.sanitizeJsonText(sanitized);
+        }
+
+        // 2. Bearer / Basic 凭据与裸 JWT（优先于纯文本 KV，避免 Authorization: Bearer xxx 漏掉空格后的 token）
+        if (this.maskAuthTokens) {
+            sanitized = maskAuthCredentials(sanitized, features.hasColon() || features.hasEquals());
+        }
+
+        // 3. 纯文本 key=value / key: value 敏感字段（先做词边界 + 分隔符预判，避免无用正则）
+        if (this.kvPattern != null && (features.hasEquals() || features.hasColon()) && containsSensitiveKvHint(sanitized)) {
+            sanitized = this.kvPattern.matcher(sanitized).replaceAll("$1$2" + this.quotedMask);
+        }
+
+        // 4. 身份证号与手机号（先身份证后手机号，避免局部误匹配）
+        if (features.maxDigitRun() >= 11) {
+            if (this.maskIdCards && features.maxDigitRun() >= 17) {
+                sanitized = CN_ID_CARD_PATTERN.matcher(sanitized).replaceAll("$1********$2");
+            }
+            if (this.maskPhoneNumbers) {
+                sanitized = CN_MOBILE_PATTERN.matcher(sanitized).replaceAll("$1****$2");
+            }
+        }
+
+        return sanitized;
+    }
+
+    /** 返回复用的结构化脱敏器。 */
+    public SensitiveDataSanitizer structuredSanitizer() {
+        return this.structuredSanitizer;
+    }
+
+    /** 返回单条日志正文最大 UTF-8 字节数。 */
+    public int maxMessageBytes() {
+        return this.maxMessageBytes;
+    }
+
+    /** 返回异常堆栈最大 UTF-8 字节数。 */
+    public int maxStackTraceBytes() {
+        return this.maxStackTraceBytes;
+    }
+
+    /** 返回是否启用手机号脱敏。 */
+    public boolean maskPhoneNumbers() {
+        return this.maskPhoneNumbers;
+    }
+
+    /** 返回是否启用身份证号脱敏。 */
+    public boolean maskIdCards() {
+        return this.maskIdCards;
+    }
+
+    /** 返回是否启用认证令牌脱敏。 */
+    public boolean maskAuthTokens() {
+        return this.maskAuthTokens;
+    }
+
+    // ---------- 内部特征扫描与脱敏辅助 ----------
+
+    private String maskAuthCredentials(String text, boolean hasSeparator) {
+        String result = text;
+        if (hasSeparator && containsAuthHeaderSchemeHint(result)) {
+            result = AUTH_HEADER_SCHEME_PATTERN.matcher(result).replaceAll("$1" + this.quotedMask);
+        }
+        if (containsStandaloneAuthSchemeHint(result)) {
+            result = maskStandaloneAuthSchemes(result);
+        }
+        if (result.indexOf("eyJ") >= 0) {
+            result = JWT_PATTERN.matcher(result).replaceAll(this.quotedMask);
+        }
+        return result;
+    }
+
+    private String maskStandaloneAuthSchemes(String text) {
+        var matcher = STANDALONE_AUTH_SCHEME_PATTERN.matcher(text);
+        StringBuilder sanitizedBuilder = null;
+        while (matcher.find()) {
+            var token = matcher.group(2);
+            if (!looksLikeCredential(token)) {
+                continue;
+            }
+            if (sanitizedBuilder == null) {
+                sanitizedBuilder = new StringBuilder(text.length());
+            }
+            matcher.appendReplacement(sanitizedBuilder, matcher.group(1) + " " + this.quotedMask);
+        }
+        if (sanitizedBuilder == null) {
+            return text;
+        }
+        matcher.appendTail(sanitizedBuilder);
+        return sanitizedBuilder.toString();
+    }
+
+    private boolean containsSensitiveKvHint(String text) {
+        for (String key : this.sensitiveKeyArray) {
+            if (containsBoundedKvKey(text, key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Pattern compileKvPattern(Set<String> keys, String mask) {
+        if (keys.isEmpty()) {
+            return null;
+        }
+        var alternation = keys.stream()
+                .map(Pattern::quote)
+                .collect(Collectors.joining("|"));
+        // 支持 key=value、key: value 及单引号/双引号包裹值；若值已是脱敏后的 "Bearer ***" / "Basic ***" 则保留可读性
+        return Pattern.compile(
+                "(?i)(?<![A-Za-z0-9_])((?:" + alternation + "))(\\s*[=:]\\s*)(?!(?:Bearer|Basic)\\s+"
+                        + Pattern.quote(mask) + ")(?:'[^']*'|\"[^\"]*\"|[^\\s,;}\\]&\"'<>]+)");
+    }
+
+    private static TextFeatures scanTextFeatures(String text) {
         boolean hasDoubleQuote = false;
         boolean hasColon = false;
         boolean hasEquals = false;
         int currentDigits = 0;
         int maxDigitRun = 0;
 
-        for (int i = 0; i < len; i++) {
-            char c = text.charAt(i);
-            if (c >= '0' && c <= '9') {
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch >= '0' && ch <= '9') {
                 currentDigits++;
                 if (currentDigits > maxDigitRun) {
                     maxDigitRun = currentDigits;
                 }
             } else {
                 currentDigits = 0;
-                if (c == '"') {
+                if (ch == '"') {
                     hasDoubleQuote = true;
-                } else if (c == ':') {
+                } else if (ch == ':') {
                     hasColon = true;
-                } else if (c == '=') {
+                } else if (ch == '=') {
                     hasEquals = true;
                 }
             }
         }
-
-        String result = text;
-
-        // 1. JSON 键值对委托给 SensitiveDataSanitizer（仅当同时包含引号与冒号时触发）
-        if (hasDoubleQuote && hasColon && sensitiveKeyArray.length > 0) {
-            result = structuredSanitizer.sanitizeJsonText(result);
-        }
-
-        // 2. Bearer / Basic 凭据与裸 JWT（优先于纯文本 KV，避免 Authorization: Bearer xxx 漏掉空格后的 token）
-        if (maskAuthTokens) {
-            if ((hasColon || hasEquals) && containsAuthHeaderSchemeHint(result)) {
-                result = AUTH_HEADER_SCHEME_PATTERN.matcher(result).replaceAll("$1" + quotedMask);
-            }
-            if (containsStandaloneAuthSchemeHint(result)) {
-                result = maskStandaloneAuthSchemes(result);
-            }
-            if (result.indexOf("eyJ") >= 0) {
-                result = JWT_PATTERN.matcher(result).replaceAll(quotedMask);
-            }
-        }
-
-        // 3. 纯文本 key=value / key: value 敏感字段（先做词边界 + 分隔符预判，避免 disk=/mask= 触发无用正则）
-        if (kvPattern != null && (hasEquals || hasColon) && containsSensitiveKvHint(result)) {
-            result = kvPattern.matcher(result).replaceAll("$1$2" + quotedMask);
-        }
-
-        // 4. 身份证号与手机号（仅当存在至少 11 位连续数字时触发；先身份证后手机号避免局部误匹配）
-        if (maxDigitRun >= 11) {
-            if (maskIdCards && maxDigitRun >= 17) {
-                result = CN_ID_CARD_PATTERN.matcher(result).replaceAll("$1********$2");
-            }
-            if (maskPhoneNumbers) {
-                result = CN_MOBILE_PATTERN.matcher(result).replaceAll("$1****$2");
-            }
-        }
-
-        return result;
-    }
-
-    private String maskStandaloneAuthSchemes(String text) {
-        Matcher matcher = STANDALONE_AUTH_SCHEME_PATTERN.matcher(text);
-        StringBuilder sb = null;
-        while (matcher.find()) {
-            String token = matcher.group(2);
-            if (!looksLikeCredential(token)) {
-                continue;
-            }
-            if (sb == null) {
-                sb = new StringBuilder(text.length());
-            }
-            matcher.appendReplacement(sb, matcher.group(1) + " " + quotedMask);
-        }
-        if (sb == null) {
-            return text;
-        }
-        matcher.appendTail(sb);
-        return sb.toString();
+        return new TextFeatures(hasDoubleQuote, hasColon, hasEquals, maxDigitRun);
     }
 
     /**
@@ -249,21 +292,21 @@ public final class LogMessageSanitizer {
      * （如 {@code Bearer token expired}、{@code Basic Authentication required}）。
      */
     private static boolean looksLikeCredential(String token) {
-        int len = token.length();
-        if (len >= 16) {
+        int length = token.length();
+        if (length >= 16) {
             return true;
         }
         boolean hasLower = false;
         boolean hasInternalUpper = false;
-        for (int i = 0; i < len; i++) {
-            char c = token.charAt(i);
-            if ((c >= '0' && c <= '9')
-                    || c == '-' || c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=') {
+        for (int i = 0; i < length; i++) {
+            char ch = token.charAt(i);
+            if ((ch >= '0' && ch <= '9')
+                    || ch == '-' || ch == '.' || ch == '_' || ch == '~' || ch == '+' || ch == '/' || ch == '=') {
                 return true;
             }
-            if (c >= 'a' && c <= 'z') {
+            if (ch >= 'a' && ch <= 'z') {
                 hasLower = true;
-            } else if (c >= 'A' && c <= 'Z' && i > 0) {
+            } else if (ch >= 'A' && ch <= 'Z' && i > 0) {
                 hasInternalUpper = true;
             }
         }
@@ -271,7 +314,7 @@ public final class LogMessageSanitizer {
     }
 
     private static String truncateIfExceedsUtf8(String text, int maxBytes) {
-        // ASCII 最快路径：字符数 * 3 <= maxBytes 时 UTF-8 字节数必然不超过 maxBytes（BMP 字符最多 3 字节；含增补字符时 2 char = 4 byte，仍 <= 2*3=6）
+        // ASCII 最快路径：字符数 * 3 <= maxBytes 时 UTF-8 字节数必然不超过 maxBytes
         if (text.length() <= maxBytes / 3) {
             return text;
         }
@@ -294,48 +337,32 @@ public final class LogMessageSanitizer {
                 || text.contains("Basic\t");
     }
 
-    private boolean containsSensitiveKvHint(String text) {
-        for (String key : sensitiveKeyArray) {
-            if (containsBoundedKvKey(text, key)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** 零分配词边界敏感键预判：要求键名前无单词字符，且键名后跳过空白紧跟 {@code =} 或 {@code :}。 */
     private static boolean containsBoundedKvKey(String text, String lowerKey) {
-        int keyLen = lowerKey.length();
-        int textLen = text.length();
-        int limit = textLen - keyLen - 1;
-        if (limit < 0) {
+        int keyLength = lowerKey.length();
+        int textLength = text.length();
+        int searchLimit = textLength - keyLength - 1;
+        if (searchLimit < 0) {
             return false;
         }
-        char first = lowerKey.charAt(0);
-        for (int i = 0; i <= limit; i++) {
-            if (toLowerAscii(text.charAt(i)) != first) {
+        char firstChar = lowerKey.charAt(0);
+        for (int i = 0; i <= searchLimit; i++) {
+            if (toLowerAscii(text.charAt(i)) != firstChar) {
                 continue;
             }
             if (i > 0 && isKeyWordChar(text.charAt(i - 1))) {
                 continue;
             }
-            boolean matched = true;
-            for (int j = 1; j < keyLen; j++) {
-                if (toLowerAscii(text.charAt(i + j)) != lowerKey.charAt(j)) {
-                    matched = false;
-                    break;
-                }
-            }
-            if (!matched) {
+            if (!matchesAsciiIgnoreCase(text, i, lowerKey)) {
                 continue;
             }
-            int next = i + keyLen;
-            while (next < textLen && Character.isWhitespace(text.charAt(next))) {
-                next++;
+            int nextIndex = i + keyLength;
+            while (nextIndex < textLength && Character.isWhitespace(text.charAt(nextIndex))) {
+                nextIndex++;
             }
-            if (next < textLen) {
-                char sep = text.charAt(next);
-                if (sep == '=' || sep == ':') {
+            if (nextIndex < textLength) {
+                char separator = text.charAt(nextIndex);
+                if (separator == '=' || separator == ':') {
                     return true;
                 }
             }
@@ -343,76 +370,50 @@ public final class LogMessageSanitizer {
         return false;
     }
 
-    private static boolean isKeyWordChar(char c) {
-        return (c >= '0' && c <= '9')
-                || (c >= 'a' && c <= 'z')
-                || (c >= 'A' && c <= 'Z')
-                || c == '_';
+    private static boolean isKeyWordChar(char ch) {
+        return (ch >= '0' && ch <= '9')
+                || (ch >= 'a' && ch <= 'z')
+                || (ch >= 'A' && ch <= 'Z')
+                || ch == '_';
     }
 
     /** 零分配 ASCII 忽略大小写子串检查（用于热路径快速过滤）。 */
     private static boolean containsIgnoreCase(String text, String lowerNeedle) {
-        int needleLen = lowerNeedle.length();
-        int limit = text.length() - needleLen;
-        if (limit < 0) {
+        int searchLimit = text.length() - lowerNeedle.length();
+        if (searchLimit < 0) {
             return false;
         }
-        char first = lowerNeedle.charAt(0);
-        for (int i = 0; i <= limit; i++) {
-            if (toLowerAscii(text.charAt(i)) != first) {
-                continue;
-            }
-            boolean matched = true;
-            for (int j = 1; j < needleLen; j++) {
-                if (toLowerAscii(text.charAt(i + j)) != lowerNeedle.charAt(j)) {
-                    matched = false;
-                    break;
-                }
-            }
-            if (matched) {
+        char firstChar = lowerNeedle.charAt(0);
+        for (int i = 0; i <= searchLimit; i++) {
+            if (toLowerAscii(text.charAt(i)) == firstChar && matchesAsciiIgnoreCase(text, i, lowerNeedle)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static char toLowerAscii(char c) {
-        return (c >= 'A' && c <= 'Z') ? (char) (c + 32) : c;
+    private static boolean matchesAsciiIgnoreCase(String text, int offset, String lowerNeedle) {
+        for (int j = 1; j < lowerNeedle.length(); j++) {
+            if (toLowerAscii(text.charAt(offset + j)) != lowerNeedle.charAt(j)) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    public SensitiveDataSanitizer structuredSanitizer() {
-        return structuredSanitizer;
-    }
-
-    public int maxMessageBytes() {
-        return maxMessageBytes;
-    }
-
-    public int maxStackTraceBytes() {
-        return maxStackTraceBytes;
-    }
-
-    public boolean maskPhoneNumbers() {
-        return maskPhoneNumbers;
-    }
-
-    public boolean maskIdCards() {
-        return maskIdCards;
-    }
-
-    public boolean maskAuthTokens() {
-        return maskAuthTokens;
+    private static char toLowerAscii(char ch) {
+        return (ch >= 'A' && ch <= 'Z') ? (char) (ch + 32) : ch;
     }
 
     /** {@link LogMessageSanitizer} 构建器。 */
     public static final class Builder {
 
-        private SensitiveDataSanitizer structuredSanitizer = SensitiveDataSanitizer.defaults();
-        private int maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
-        private int maxStackTraceBytes = DEFAULT_MAX_STACK_TRACE_BYTES;
-        private boolean maskPhoneNumbers = true;
-        private boolean maskIdCards = true;
-        private boolean maskAuthTokens = true;
+        private SensitiveDataSanitizer structuredSanitizer = SensitiveDataSanitizer.defaults();    // 复用的结构化脱敏器
+        private int maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;                                   // 日志正文最大 UTF-8 字节数
+        private int maxStackTraceBytes = DEFAULT_MAX_STACK_TRACE_BYTES;                            // 异常堆栈最大 UTF-8 字节数
+        private boolean maskPhoneNumbers = true;                                                   // 是否脱敏手机号
+        private boolean maskIdCards = true;                                                        // 是否脱敏身份证号
+        private boolean maskAuthTokens = true;                                                     // 是否脱敏认证令牌
 
         private Builder() {
         }
@@ -460,14 +461,23 @@ public final class LogMessageSanitizer {
             return this;
         }
 
+        /** 构建不可变的 {@link LogMessageSanitizer} 实例。 */
         public LogMessageSanitizer build() {
             return new LogMessageSanitizer(
-                    structuredSanitizer,
-                    maxMessageBytes,
-                    maxStackTraceBytes,
-                    maskPhoneNumbers,
-                    maskIdCards,
-                    maskAuthTokens);
+                    this.structuredSanitizer,
+                    this.maxMessageBytes,
+                    this.maxStackTraceBytes,
+                    this.maskPhoneNumbers,
+                    this.maskIdCards,
+                    this.maskAuthTokens);
         }
+    }
+
+    private record TextFeatures(
+            boolean hasDoubleQuote,    // 是否包含双引号（JSON 预判）
+            boolean hasColon,          // 是否包含冒号（JSON/Header/KV 预判）
+            boolean hasEquals,         // 是否包含等号（KV/Header 预判）
+            int maxDigitRun            // 最长连续数字位数（手机号/身份证预判）
+    ) {
     }
 }

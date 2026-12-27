@@ -17,7 +17,7 @@ import cn.seedfire.kit.core.trace.TraceIds;
  */
 public class TraceIdClientHttpRequestInterceptor implements ClientHttpRequestInterceptor {
 
-    private final String headerName;
+    private final String headerName;    // 出口请求透传的链路追踪头名称
 
     public TraceIdClientHttpRequestInterceptor() {
         this(TraceIds.HEADER_TRACE_ID);

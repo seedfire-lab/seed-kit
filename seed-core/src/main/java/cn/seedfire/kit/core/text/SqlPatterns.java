@@ -37,15 +37,15 @@ public final class SqlPatterns {
         if (keyword == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder(keyword.length() + 8);
+        var escapedBuilder = new StringBuilder(keyword.length() + 8);
         for (int i = 0; i < keyword.length(); i++) {
-            char c = keyword.charAt(i);
-            if (c == escapeChar || c == '%' || c == '_') {
-                sb.append(escapeChar);
+            char ch = keyword.charAt(i);
+            if (ch == escapeChar || ch == '%' || ch == '_') {
+                escapedBuilder.append(escapeChar);
             }
-            sb.append(c);
+            escapedBuilder.append(ch);
         }
-        return sb.toString();
+        return escapedBuilder.toString();
     }
 
     /**

@@ -22,29 +22,26 @@ import org.springframework.http.ResponseCookie;
  */
 public final class SessionCookieSupport {
 
-    private static final Pattern COOKIE_NAME_PATTERN = Pattern.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$");
-
-    /** RFC 6265 cookie-octet 字符集（拒绝控制字符、空白、分号、逗号、双引号与反斜杠，天然兼容标准 JWT）。 */
-    private static final Pattern COOKIE_VALUE_PATTERN = Pattern.compile("^[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]*$");
+    private static final Pattern COOKIE_NAME_PATTERN =
+            Pattern.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$");                                    // RFC 6265 Cookie 名称字符集
+    private static final Pattern COOKIE_VALUE_PATTERN =
+            Pattern.compile("^[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]*$");              // RFC 6265 cookie-octet 字符集
 
     private SessionCookieSupport() {
     }
 
-    /**
-     * 不可变会话 Cookie 规格（{@code HttpOnly} 恒为 {@code true}）。
-     *
-     * @param name        Cookie 名称（须符合 RFC 6265 token 字符集）
-     * @param secure      是否仅限 HTTPS 传输
-     * @param sameSite    {@code Strict} / {@code Lax} / {@code None}（空或空白默认 {@code Lax}；{@code None} 时要求 {@code secure=true}）
-     * @param contextPath 应用上下文子路径（自动经 {@link #resolveCookiePath(String)} 归一化）
-     */
-    public record CookieSpec(String name, boolean secure, String sameSite, String contextPath) {
-
+    /** 不可变会话 Cookie 规格（{@code HttpOnly} 恒为 {@code true}）。 */
+    public record CookieSpec(
+            String name,          // Cookie 名称（须符合 RFC 6265 token 字符集）
+            boolean secure,       // 是否仅限 HTTPS 传输
+            String sameSite,      // Strict / Lax / None（空白默认 Lax；None 要求 secure=true）
+            String contextPath    // 应用上下文子路径（自动经 resolveCookiePath 归一化）
+    ) {
         public CookieSpec {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("cookie name must not be blank");
             }
-            String cleanName = name.strip();
+            var cleanName = name.strip();
             if (!COOKIE_NAME_PATTERN.matcher(cleanName).matches()) {
                 throw new IllegalArgumentException("cookie name contains illegal characters: " + name);
             }
@@ -67,6 +64,11 @@ public final class SessionCookieSupport {
      *
      * <p>对 {@code value} 强制校验 RFC 6265 {@code cookie-octet} 字符集（拒绝 {@code ;}、{@code \r}、{@code \n}、空白及控制字符），
      * 防止非 JWT 外部输入引发 {@code Set-Cookie} 响应拆分注入。
+     *
+     * @param spec          Cookie 规格（非 {@code null}）
+     * @param value         Cookie 值（非 {@code null} 且符合 RFC 6265 cookie-octet）
+     * @param maxAgeSeconds 有效期（秒，须 {@code >= 0}）
+     * @return 构建完成的 {@link ResponseCookie}
      */
     public static ResponseCookie buildSessionCookie(CookieSpec spec, String value, long maxAgeSeconds) {
         Objects.requireNonNull(spec, "spec must not be null");
@@ -107,20 +109,20 @@ public final class SessionCookieSupport {
         if (contextPath == null || contextPath.isBlank()) {
             return "/";
         }
-        String path = contextPath.strip();
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
-            if (c <= 0x1F || c == 0x7F || c == ';' || Character.isWhitespace(c)) {
+        var normalizedPath = contextPath.strip();
+        for (int i = 0; i < normalizedPath.length(); i++) {
+            char ch = normalizedPath.charAt(i);
+            if (ch <= 0x1F || ch == 0x7F || ch == ';' || Character.isWhitespace(ch)) {
                 throw new IllegalArgumentException("cookie contextPath contains illegal characters: " + contextPath);
             }
         }
-        if (!path.startsWith("/")) {
-            path = "/" + path;
+        if (!normalizedPath.startsWith("/")) {
+            normalizedPath = "/" + normalizedPath;
         }
-        while (path.length() > 1 && path.endsWith("/")) {
-            path = path.substring(0, path.length() - 1);
+        while (normalizedPath.length() > 1 && normalizedPath.endsWith("/")) {
+            normalizedPath = normalizedPath.substring(0, normalizedPath.length() - 1);
         }
-        return path;
+        return normalizedPath;
     }
 
     /** 从 Servlet 请求中按名称提取 Cookie 值（未找到或参数为空返回 {@code null}）。 */
@@ -132,9 +134,9 @@ public final class SessionCookieSupport {
         if (cookies == null || cookies.length == 0) {
             return null;
         }
-        String target = cookieName.strip();
+        var targetName = cookieName.strip();
         for (Cookie cookie : cookies) {
-            if (cookie != null && target.equals(cookie.getName())) {
+            if (cookie != null && targetName.equals(cookie.getName())) {
                 return cookie.getValue();
             }
         }

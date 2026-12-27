@@ -69,14 +69,14 @@ public class SeedResponseBodyAdvice implements ResponseBodyAdvice<Object> {
     }
 
     private static String resolveTraceId(ServerHttpRequest request) {
-        String fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
+        var fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
         if (fromMdc != null) {
             return fromMdc;
         }
         if (request instanceof ServletServerHttpRequest servletRequest) {
-            HttpServletRequest raw = servletRequest.getServletRequest();
-            Object attr = raw.getAttribute(TraceIds.MDC_TRACE_ID);
-            if (attr instanceof String attrValue) {
+            HttpServletRequest rawRequest = servletRequest.getServletRequest();
+            Object traceAttr = rawRequest.getAttribute(TraceIds.MDC_TRACE_ID);
+            if (traceAttr instanceof String attrValue) {
                 return TraceIds.sanitizeOrNull(attrValue);
             }
         }

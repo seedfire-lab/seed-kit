@@ -10,6 +10,8 @@ import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfigurat
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import cn.seedfire.kit.redis.lock.DistributedLock;
+
 class SeedRedisAutoConfigurationTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -31,7 +33,7 @@ class SeedRedisAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).hasSingleBean(SeedRedisKeyPrefix.class);
                     assertThat(context.getBean(SeedRedisKeyPrefix.class).rawPrefix()).isEqualTo("seednotify:");
-                    assertThat(context).hasSingleBean(SeedDistributedLock.class);
+                    assertThat(context).hasSingleBean(DistributedLock.class);
                     assertThat(context).hasSingleBean(SeedReplayStore.class);
                     assertThat(context).hasSingleBean(SeedIdempotencyStore.class);
                     assertThat(context).hasSingleBean(SeedSlidingWindowRateLimiter.class);
@@ -50,7 +52,7 @@ class SeedRedisAutoConfigurationTest {
                     assertThat(context).hasSingleBean(StringRedisTemplate.class);
                     assertThat(context).hasSingleBean(SeedRedisKeyPrefix.class);
                     assertThat(context.getBean(SeedRedisKeyPrefix.class).rawPrefix()).isEqualTo("seedpay:");
-                    assertThat(context).hasSingleBean(SeedDistributedLock.class);
+                    assertThat(context).hasSingleBean(DistributedLock.class);
                     assertThat(context).hasSingleBean(SeedReplayStore.class);
                     assertThat(context).hasSingleBean(SeedIdempotencyStore.class);
                     assertThat(context).hasSingleBean(SeedSlidingWindowRateLimiter.class);
@@ -99,7 +101,7 @@ class SeedRedisAutoConfigurationTest {
         this.runner.run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context).doesNotHaveBean(SeedRedisKeyPrefix.class);
-            assertThat(context).doesNotHaveBean(SeedDistributedLock.class);
+            assertThat(context).doesNotHaveBean(DistributedLock.class);
             assertThat(context).doesNotHaveBean(SeedReplayStore.class);
             assertThat(context).doesNotHaveBean(SeedIdempotencyStore.class);
             assertThat(context).doesNotHaveBean(SeedSlidingWindowRateLimiter.class);
@@ -114,7 +116,7 @@ class SeedRedisAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(SeedRedisKeyPrefix.class);
-                    assertThat(context).doesNotHaveBean(SeedDistributedLock.class);
+                    assertThat(context).doesNotHaveBean(DistributedLock.class);
                 });
     }
 
@@ -126,7 +128,7 @@ class SeedRedisAutoConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context.getBean(SeedRedisKeyPrefix.class).rawPrefix()).isEqualTo("custom_app:");
-                    assertThat(context).hasSingleBean(SeedDistributedLock.class);
+                    assertThat(context).hasSingleBean(DistributedLock.class);
                 });
     }
 }

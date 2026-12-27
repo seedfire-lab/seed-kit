@@ -27,11 +27,11 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>所有判断与格式化辅助方法均不以 {@code get}/{@code is} 开头，防止 JSON 序列化产生多余字段。
- *
- * @param minorUnits 最小货币单位金额（分），可为正、零或负
- * @param currency   3 位大写 ISO-4217 币种代码（如 {@code CNY}、{@code USD}）
  */
-public record Money(long minorUnits, String currency) implements Comparable<Money> {
+public record Money(
+        long minorUnits,    // 最小货币单位金额（分），可为正、零或负
+        String currency     // 3 位大写 ISO-4217 币种代码（如 CNY、USD）
+) implements Comparable<Money> {
 
     /** 统一小数位数（100 分 = 1 元）。 */
     public static final int SCALE = 2;
@@ -42,12 +42,14 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
     /** 美元 ISO-4217 币种代码。 */
     public static final String USD = "USD";
 
-    private static final Pattern CURRENCY_PATTERN = Pattern.compile("^[A-Z]{3}$");
-    private static final Pattern MAJOR_AMOUNT_PATTERN = Pattern.compile("^[+-]?\\d+(?:\\.\\d{1,2})?$");
+    private static final Pattern CURRENCY_PATTERN = Pattern.compile("^[A-Z]{3}$");                          // ISO-4217 三位币种校验正则
+    private static final Pattern MAJOR_AMOUNT_PATTERN = Pattern.compile("^[+-]?\\d+(?:\\.\\d{1,2})?$");     // 严格十进制主单位金额正则
 
     public Money {
         currency = normalizeCurrency(currency);
     }
+
+    // ---------- 构造工厂 ----------
 
     /** 按「分」构造人民币金额。 */
     public static Money cnyFen(long fen) {
@@ -84,12 +86,17 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
      *
      * <p>仅接受符合 {@code ^[+-]?\d+(?:\.\d{1,2})?$} 的字符串，拒绝空白、科学计数法（如 {@code 1e2}）
      * 与超过 2 位小数的输入；超出 {@code long} 范围时抛出 {@link ArithmeticException}。
+     *
+     * @param majorAmount 十进制主单位字符串（最多 2 位小数）
+     * @param currency    3 位 ISO-4217 币种代码
+     * @return 金额值对象
      */
     public static Money ofMajor(String majorAmount, String currency) {
         if (majorAmount == null || !MAJOR_AMOUNT_PATTERN.matcher(majorAmount).matches()) {
-            throw new IllegalArgumentException("Invalid major amount format (expected up to 2 decimal places): " + majorAmount);
+            throw new IllegalArgumentException(
+                    "Invalid major amount format (expected up to 2 decimal places): " + majorAmount);
         }
-        String normalizedCurrency = normalizeCurrency(currency);
+        var normalizedCurrency = normalizeCurrency(currency);
         long minor = new BigDecimal(majorAmount).movePointRight(SCALE).longValueExact();
         return new Money(minor, normalizedCurrency);
     }
@@ -101,39 +108,37 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
      */
     public static Money ofMajor(BigDecimal majorAmount, String currency) {
         Objects.requireNonNull(majorAmount, "majorAmount must not be null");
-        String normalizedCurrency = normalizeCurrency(currency);
+        var normalizedCurrency = normalizeCurrency(currency);
         long minor = majorAmount.movePointRight(SCALE).longValueExact();
         return new Money(minor, normalizedCurrency);
     }
 
-    /**
-     * 按显式舍入策略将 {@link BigDecimal} 主单位（元）收敛为最小单位金额（适用于单价 × 用量落账）。
-     */
+    /** 按显式舍入策略将 {@link BigDecimal} 主单位（元）收敛为最小单位金额（适用于单价 × 用量落账）。 */
     public static Money ofMajor(BigDecimal majorAmount, String currency, RoundingMode roundingMode) {
         Objects.requireNonNull(majorAmount, "majorAmount must not be null");
         Objects.requireNonNull(roundingMode, "roundingMode must not be null");
-        String normalizedCurrency = normalizeCurrency(currency);
+        var normalizedCurrency = normalizeCurrency(currency);
         long minor = majorAmount.setScale(SCALE, roundingMode).movePointRight(SCALE).longValueExact();
         return new Money(minor, normalizedCurrency);
     }
 
-    /**
-     * 汇总同币种金额集合（空集合返回该币种零金额，使用溢出检查加法）。
-     */
+    /** 汇总同币种金额集合（空集合返回该币种零金额，使用溢出检查加法）。 */
     public static Money sum(String currency, Collection<Money> amounts) {
-        String normalizedCurrency = normalizeCurrency(currency);
+        var normalizedCurrency = normalizeCurrency(currency);
         Objects.requireNonNull(amounts, "amounts must not be null");
-        long total = 0L;
+        long totalMinorUnits = 0L;
         for (Money amount : amounts) {
             Objects.requireNonNull(amount, "amount element must not be null");
             if (!normalizedCurrency.equals(amount.currency)) {
                 throw new IllegalArgumentException(
                         "Currency mismatch: expected " + normalizedCurrency + " but got " + amount.currency);
             }
-            total = Math.addExact(total, amount.minorUnits);
+            totalMinorUnits = Math.addExact(totalMinorUnits, amount.minorUnits);
         }
-        return new Money(total, normalizedCurrency);
+        return new Money(totalMinorUnits, normalizedCurrency);
     }
+
+    // ---------- 四则与分摊运算 ----------
 
     /** 同币种安全加法（溢出抛出 {@link ArithmeticException}）。 */
     public Money add(Money other) {
@@ -166,11 +171,11 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
     public Money multiply(BigDecimal rate, RoundingMode roundingMode) {
         Objects.requireNonNull(rate, "rate must not be null");
         Objects.requireNonNull(roundingMode, "roundingMode must not be null");
-        long result = BigDecimal.valueOf(this.minorUnits)
+        long scaledMinorUnits = BigDecimal.valueOf(this.minorUnits)
                 .multiply(rate)
                 .setScale(0, roundingMode)
                 .longValueExact();
-        return new Money(result, this.currency);
+        return new Money(scaledMinorUnits, this.currency);
     }
 
     /**
@@ -183,70 +188,45 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
      *   <li>完整支持负金额分摊（如退款拆单、红字冲销）：按绝对值分摊后恢复符号；</li>
      *   <li>平局规则：余数相同时按权重数组索引升序优先分配，权重为 {@code 0} 的项恒分得 {@code 0}。</li>
      * </ul>
+     *
+     * @param weights 各项分摊权重（非空、全非负且总和大于 0）
+     * @return 与权重等长的不可变分摊金额列表
      */
     public List<Money> allocate(long... weights) {
-        if (weights == null || weights.length == 0) {
-            throw new IllegalArgumentException("weights must not be empty");
-        }
-        BigInteger totalWeight = BigInteger.ZERO;
-        for (long weight : weights) {
-            if (weight < 0) {
-                throw new IllegalArgumentException("weight must not be negative: " + weight);
-            }
-            totalWeight = totalWeight.add(BigInteger.valueOf(weight));
-        }
-        if (totalWeight.signum() <= 0) {
-            throw new IllegalArgumentException("total weight must be positive");
-        }
-
+        BigInteger totalWeight = validateAllocationWeights(weights);
         if (this.minorUnits == 0L) {
-            List<Money> zeros = new ArrayList<>(weights.length);
-            Money zeroMoney = zero(this.currency);
-            for (int i = 0; i < weights.length; i++) {
-                zeros.add(zeroMoney);
-            }
-            return Collections.unmodifiableList(zeros);
+            return zeroShares(weights.length);
         }
 
+        // 先按绝对值做整数商分摊，收集正权重项余数
         boolean negativeAmount = this.minorUnits < 0L;
         BigInteger absAmount = BigInteger.valueOf(this.minorUnits).abs();
-
-        BigInteger[] shares = new BigInteger[weights.length];
-        BigInteger[] remainders = new BigInteger[weights.length];
-        BigInteger distributed = BigInteger.ZERO;
+        var shares = new BigInteger[weights.length];
+        var remainders = new BigInteger[weights.length];
         List<Integer> positiveIndices = new ArrayList<>(weights.length);
+        BigInteger distributed = BigInteger.ZERO;
 
         for (int i = 0; i < weights.length; i++) {
             if (weights[i] == 0L) {
                 shares[i] = BigInteger.ZERO;
                 remainders[i] = BigInteger.ZERO;
             } else {
-                BigInteger[] qr = absAmount.multiply(BigInteger.valueOf(weights[i])).divideAndRemainder(totalWeight);
-                shares[i] = qr[0];
-                remainders[i] = qr[1];
-                distributed = distributed.add(qr[0]);
+                BigInteger[] quotientAndRemainder = absAmount
+                        .multiply(BigInteger.valueOf(weights[i]))
+                        .divideAndRemainder(totalWeight);
+                shares[i] = quotientAndRemainder[0];
+                remainders[i] = quotientAndRemainder[1];
+                distributed = distributed.add(quotientAndRemainder[0]);
                 positiveIndices.add(i);
             }
         }
 
-        int leftover = absAmount.subtract(distributed).intValueExact();
-        if (leftover > 0) {
-            positiveIndices.sort((a, b) -> {
-                int cmp = remainders[b].compareTo(remainders[a]);
-                return cmp != 0 ? cmp : Integer.compare(a, b);
-            });
-            for (int i = 0; i < leftover; i++) {
-                int idx = positiveIndices.get(i);
-                shares[idx] = shares[idx].add(BigInteger.ONE);
-            }
-        }
+        // 按最大余数法分配尾差，余数相同按索引升序确定性分配
+        int leftoverMinorUnits = absAmount.subtract(distributed).intValueExact();
+        distributeLeftoverByRemainder(shares, remainders, positiveIndices, leftoverMinorUnits);
 
-        List<Money> result = new ArrayList<>(weights.length);
-        for (BigInteger share : shares) {
-            long signed = negativeAmount ? share.negate().longValueExact() : share.longValueExact();
-            result.add(new Money(signed, this.currency));
-        }
-        return Collections.unmodifiableList(result);
+        // 还原符号并封装为不可变金额列表
+        return toSignedMoneyList(shares, negativeAmount);
     }
 
     /** 将当前金额均分为 {@code parts} 份（等价于全 {@code 1} 权重的 {@link #allocate(long...)}）。 */
@@ -258,6 +238,8 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
         Arrays.fill(equalWeights, 1L);
         return allocate(equalWeights);
     }
+
+    // ---------- 比较与展示 ----------
 
     /** 返回两个同币种金额中的较小值。 */
     public Money min(Money other) {
@@ -311,6 +293,8 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
         return BigDecimal.valueOf(this.minorUnits, SCALE);
     }
 
+    // ---------- 内部校验与分摊辅助 ----------
+
     private void requireSameCurrency(Money other) {
         Objects.requireNonNull(other, "other money must not be null");
         if (!this.currency.equals(other.currency)) {
@@ -319,11 +303,63 @@ public record Money(long minorUnits, String currency) implements Comparable<Mone
         }
     }
 
+    private List<Money> zeroShares(int count) {
+        List<Money> zeroList = new ArrayList<>(count);
+        var zeroMoney = zero(this.currency);
+        for (int i = 0; i < count; i++) {
+            zeroList.add(zeroMoney);
+        }
+        return Collections.unmodifiableList(zeroList);
+    }
+
+    private List<Money> toSignedMoneyList(BigInteger[] shares, boolean negativeAmount) {
+        List<Money> allocatedList = new ArrayList<>(shares.length);
+        for (BigInteger share : shares) {
+            long signedMinorUnits = negativeAmount ? share.negate().longValueExact() : share.longValueExact();
+            allocatedList.add(new Money(signedMinorUnits, this.currency));
+        }
+        return Collections.unmodifiableList(allocatedList);
+    }
+
+    private static BigInteger validateAllocationWeights(long[] weights) {
+        if (weights == null || weights.length == 0) {
+            throw new IllegalArgumentException("weights must not be empty");
+        }
+        BigInteger totalWeight = BigInteger.ZERO;
+        for (long weight : weights) {
+            if (weight < 0) {
+                throw new IllegalArgumentException("weight must not be negative: " + weight);
+            }
+            totalWeight = totalWeight.add(BigInteger.valueOf(weight));
+        }
+        if (totalWeight.signum() <= 0) {
+            throw new IllegalArgumentException("total weight must be positive");
+        }
+        return totalWeight;
+    }
+
+    private static void distributeLeftoverByRemainder(BigInteger[] shares,
+                                                      BigInteger[] remainders,
+                                                      List<Integer> positiveIndices,
+                                                      int leftoverMinorUnits) {
+        if (leftoverMinorUnits <= 0) {
+            return;
+        }
+        positiveIndices.sort((leftIndex, rightIndex) -> {
+            int remainderOrder = remainders[rightIndex].compareTo(remainders[leftIndex]);
+            return remainderOrder != 0 ? remainderOrder : Integer.compare(leftIndex, rightIndex);
+        });
+        for (int i = 0; i < leftoverMinorUnits; i++) {
+            int targetIndex = positiveIndices.get(i);
+            shares[targetIndex] = shares[targetIndex].add(BigInteger.ONE);
+        }
+    }
+
     private static String normalizeCurrency(String currency) {
         if (currency == null || currency.isBlank()) {
             throw new IllegalArgumentException("currency must not be blank");
         }
-        String normalized = currency.strip().toUpperCase(Locale.ROOT);
+        var normalized = currency.strip().toUpperCase(Locale.ROOT);
         if (!CURRENCY_PATTERN.matcher(normalized).matches()) {
             throw new IllegalArgumentException("currency must be a 3-letter ISO-4217 code: " + currency);
         }

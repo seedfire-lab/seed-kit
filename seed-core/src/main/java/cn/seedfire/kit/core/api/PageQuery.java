@@ -6,11 +6,11 @@ package cn.seedfire.kit.core.api;
  * <p>边界归一化逻辑直接内置于紧凑构造函数中，确保无论是代码显式构造还是 Spring MVC
  * 请求参数直接绑定（走 canonical constructor），非法页码或超大 {@code size} 都会被安全归一到
  * {@code [1, MAX_SIZE]} 范围内，防止恶意分页请求拖垮数据库。
- *
- * @param page 页码（从 1 开始，小于 1 自动归一为 {@link #DEFAULT_PAGE}）
- * @param size 每页条数（小于 1 自动归一为 {@link #DEFAULT_SIZE}，超过 {@link #MAX_SIZE} 截断为 {@link #MAX_SIZE}）
  */
-public record PageQuery(int page, int size) {
+public record PageQuery(
+        int page,    // 页码（从 1 开始，小于 1 自动归一为 DEFAULT_PAGE）
+        int size     // 每页条数（小于 1 自动归一为 DEFAULT_SIZE，超过 MAX_SIZE 截断为 MAX_SIZE）
+) {
 
     /** 默认页码（1-based）。 */
     public static final int DEFAULT_PAGE = 1;

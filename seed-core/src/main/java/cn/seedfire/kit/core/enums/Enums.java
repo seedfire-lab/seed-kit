@@ -46,11 +46,10 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String normalized = raw.strip();
-        for (E constant : constants) {
-            if (constant.name().equals(normalized)) {
-                return constant;
-            }
+        var normalized = raw.strip();
+        E matched = findExactMatch(constants, normalized);
+        if (matched != null) {
+            return matched;
         }
         throw invalidValueException(type, constants, normalized, fieldName);
     }
@@ -71,55 +70,54 @@ public final class Enums {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String normalized = raw.strip();
-        String upper = normalized.toUpperCase(Locale.ROOT);
-        for (E constant : constants) {
-            if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
-                return constant;
-            }
+        var normalized = raw.strip();
+        E matched = findIgnoreCaseMatch(constants, normalized);
+        if (matched != null) {
+            return matched;
         }
         throw invalidValueException(type, constants, normalized, fieldName);
     }
 
-    /**
-     * 按精确名称查找枚举值，未命中或空白时返回 {@link Optional#empty()}（不抛异常）。
-     */
+    /** 按精确名称查找枚举值，未命中或空白时返回 {@link Optional#empty()}（不抛异常）。 */
     public static <E extends Enum<E>> Optional<E> find(Class<E> type, String raw) {
         E[] constants = requireEnumConstants(type);
         if (raw == null || raw.isBlank()) {
             return Optional.empty();
         }
-        String normalized = raw.strip();
-        for (E constant : constants) {
-            if (constant.name().equals(normalized)) {
-                return Optional.of(constant);
-            }
-        }
-        return Optional.empty();
+        return Optional.ofNullable(findExactMatch(constants, raw.strip()));
     }
 
-    /**
-     * 忽略大小写查找枚举值（{@link Locale#ROOT}），未命中或空白时返回 {@link Optional#empty()}（不抛异常）。
-     */
+    /** 忽略大小写查找枚举值（{@link Locale#ROOT}），未命中或空白时返回 {@link Optional#empty()}（不抛异常）。 */
     public static <E extends Enum<E>> Optional<E> findIgnoreCase(Class<E> type, String raw) {
         E[] constants = requireEnumConstants(type);
         if (raw == null || raw.isBlank()) {
             return Optional.empty();
         }
-        String upper = raw.strip().toUpperCase(Locale.ROOT);
-        for (E constant : constants) {
-            if (constant.name().toUpperCase(Locale.ROOT).equals(upper)) {
-                return Optional.of(constant);
-            }
-        }
-        return Optional.empty();
+        return Optional.ofNullable(findIgnoreCaseMatch(constants, raw.strip()));
     }
 
-    /**
-     * 解析枚举值，若输入为 {@code null}、空白或不匹配则返回默认值。
-     */
+    /** 解析枚举值，若输入为 {@code null}、空白或不匹配则返回默认值。 */
     public static <E extends Enum<E>> E parseOrDefault(Class<E> type, String raw, E defaultValue) {
         return find(type, raw).orElse(defaultValue);
+    }
+
+    private static <E extends Enum<E>> E findExactMatch(E[] constants, String normalized) {
+        for (E constant : constants) {
+            if (constant.name().equals(normalized)) {
+                return constant;
+            }
+        }
+        return null;
+    }
+
+    private static <E extends Enum<E>> E findIgnoreCaseMatch(E[] constants, String normalized) {
+        var upperName = normalized.toUpperCase(Locale.ROOT);
+        for (E constant : constants) {
+            if (constant.name().toUpperCase(Locale.ROOT).equals(upperName)) {
+                return constant;
+            }
+        }
+        return null;
     }
 
     private static <E extends Enum<E>> E[] requireEnumConstants(Class<E> type) {

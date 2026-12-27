@@ -18,9 +18,9 @@ import reactor.core.publisher.Mono;
  */
 public class TraceIdWebFilter implements WebFilter, Ordered {
 
-    private final String headerName;
-    private final boolean writeResponseHeader;
-    private final int order;
+    private final String headerName;              // 链路追踪 HTTP 头名称
+    private final boolean writeResponseHeader;    // 是否在响应头回写 traceId
+    private final int order;                      // WebFilter 执行顺序
 
     public TraceIdWebFilter(String headerName, boolean writeResponseHeader, int order) {
         this.headerName = (headerName == null || headerName.isBlank()) ? TraceIds.HEADER_TRACE_ID : headerName.strip();

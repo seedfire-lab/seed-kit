@@ -37,20 +37,20 @@ import cn.seedfire.kit.core.trace.TraceIds;
 public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggingEvent> {
 
     private static final DateTimeFormatter ISO_OFFSET_MILLIS =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");                             // 带时区偏移毫秒时间戳格式
+    private static final int DEFAULT_LOGGER_ABBREVIATE_LENGTH = 40;                                  // Logger 类名默认缩写目标长度
+    private static final String DEFAULT_SERVICE = "unknown-service";                                 // 缺省服务标识
+    private static final String DEFAULT_ENV = "default";                                             // 缺省运行环境标识
+    private static final List<String> PREFERRED_ENV_PROFILES = List.of("prod", "docker", "demo");    // 多 Profile 并存时优先识别的环境名
 
-    private static final int DEFAULT_LOGGER_ABBREVIATE_LENGTH = 40;
-    private static final String DEFAULT_SERVICE = "unknown-service";
-    private static final String DEFAULT_ENV = "default";
-
-    private final String service;
-    private final String env;
-    private final ZoneId zoneId;
-    private final TargetLengthBasedClassNameAbbreviator loggerAbbreviator;
-    private final LogMessageSanitizer sanitizer;
-    private final Set<String> sensitiveKeys;
-    private final String mask;
-    private final JsonWriter<ILoggingEvent> writer;
+    private final String service;                                             // 服务名
+    private final String env;                                                 // 环境标识
+    private final ZoneId zoneId;                                              // 时间戳渲染时区
+    private final TargetLengthBasedClassNameAbbreviator loggerAbbreviator;    // Logback 类名缩写器
+    private final LogMessageSanitizer sanitizer;                              // 日志正文与堆栈脱敏器
+    private final Set<String> sensitiveKeys;                                  // 小写敏感键集合（用于 extra 脱敏）
+    private final String mask;                                                // 脱敏替换掩码
+    private final JsonWriter<ILoggingEvent> writer;                           // Spring Boot 内置 JSON 写入器
 
     /**
      * 供 Spring Boot {@code logging.structured.format.console=cn.seedfire.kit.logging.SeedJsonLogFormatter}
@@ -81,15 +81,23 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         this.service = (service == null || service.isBlank()) ? DEFAULT_SERVICE : service.strip();
         this.env = (env == null || env.isBlank()) ? DEFAULT_ENV : env.strip();
         this.zoneId = Objects.requireNonNull(zoneId, "zoneId must not be null");
-        this.loggerAbbreviator = new TargetLengthBasedClassNameAbbreviator(
-                Math.max(1, loggerAbbreviateLength));
+        this.loggerAbbreviator = new TargetLengthBasedClassNameAbbreviator(Math.max(1, loggerAbbreviateLength));
         this.sanitizer = Objects.requireNonNull(sanitizer, "sanitizer must not be null");
         this.sensitiveKeys = sanitizer.structuredSanitizer().sensitiveKeys();
         this.mask = sanitizer.structuredSanitizer().mask();
         this.writer = JsonWriter.of(this::writeEvent).withNewLineAtEnd();
     }
 
-    /** 创建显式参数的格式化器实例（便于测试或独立编程式装配）。 */
+    /**
+     * 创建显式参数的格式化器实例（便于测试或独立编程式装配）。
+     *
+     * @param service                服务标识
+     * @param env                    运行环境标识
+     * @param zoneId                 时间戳渲染时区
+     * @param loggerAbbreviateLength Logger 类名缩写目标长度
+     * @param sanitizer              日志脱敏器
+     * @return 结构化 JSON 日志格式化器
+     */
     public static SeedJsonLogFormatter create(String service,
                                               String env,
                                               ZoneId zoneId,
@@ -103,26 +111,22 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         return this.writer.writeToString(event);
     }
 
+    // ---------- JSON 字段装配与脱敏 ----------
+
     private void writeEvent(JsonWriter.Members<ILoggingEvent> members) {
         members.add("timestamp", this::formatTimestamp);
         members.add("level", event -> event.getLevel() != null ? event.getLevel().toString() : "INFO");
         members.add("service", this.service);
         members.add("env", this.env);
-        members.add("traceId", event -> readMdcValue(event, TraceIds.MDC_TRACE_ID))
-                .whenNotNull();
-        members.add("spanId", event -> readMdcValue(event, TraceIds.MDC_SPAN_ID))
-                .whenNotNull();
+        members.add("traceId", event -> readMdcValue(event, TraceIds.MDC_TRACE_ID)).whenNotNull();
+        members.add("spanId", event -> readMdcValue(event, TraceIds.MDC_SPAN_ID)).whenNotNull();
         members.add("thread", event -> nonNull(event.getThreadName()));
         members.add("logger", this::abbreviateLogger);
-        members.add("message", event -> {
-            String formatted = event.getFormattedMessage();
-            return formatted == null ? "" : this.sanitizer.sanitizeMessage(formatted);
-        });
+        members.add("message", this::formatSanitizedMessage);
         members.add("exception", ILoggingEvent::getThrowableProxy)
                 .whenNotNull()
                 .as(this::extractExceptionFields);
-        members.add("extra", this::extractExtraFields)
-                .whenNotNull();
+        members.add("extra", this::extractExtraFields).whenNotNull();
     }
 
     private String formatTimestamp(ILoggingEvent event) {
@@ -130,62 +134,69 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
     }
 
     private String abbreviateLogger(ILoggingEvent event) {
-        String loggerName = event.getLoggerName();
+        var loggerName = event.getLoggerName();
         if (loggerName == null || loggerName.isEmpty()) {
             return "";
         }
         return this.loggerAbbreviator.abbreviate(loggerName);
     }
 
-    private Map<String, Object> extractExceptionFields(IThrowableProxy proxy) {
-        Map<String, Object> map = new LinkedHashMap<>(4);
-        map.put("type", nonNull(proxy.getClassName()));
-        if (proxy.getMessage() != null) {
-            map.put("message", this.sanitizer.sanitizeMessage(proxy.getMessage()));
+    private String formatSanitizedMessage(ILoggingEvent event) {
+        var formattedMessage = event.getFormattedMessage();
+        return formattedMessage == null ? "" : this.sanitizer.sanitizeMessage(formattedMessage);
+    }
+
+    private Map<String, Object> extractExceptionFields(IThrowableProxy throwableProxy) {
+        Map<String, Object> exceptionFields = new LinkedHashMap<>(4);
+        exceptionFields.put("type", nonNull(throwableProxy.getClassName()));
+        if (throwableProxy.getMessage() != null) {
+            exceptionFields.put("message", this.sanitizer.sanitizeMessage(throwableProxy.getMessage()));
         }
-        String rendered = ThrowableProxyUtil.asString(proxy);
-        String rawStack = rendered != null ? rendered.stripTrailing() : "";
-        if (!rawStack.isEmpty()) {
-            map.put("stack", this.sanitizer.sanitizeStackTrace(rawStack));
+        var renderedStack = ThrowableProxyUtil.asString(throwableProxy);
+        var trimmedStack = renderedStack != null ? renderedStack.stripTrailing() : "";
+        if (!trimmedStack.isEmpty()) {
+            exceptionFields.put("stack", this.sanitizer.sanitizeStackTrace(trimmedStack));
         }
-        return map;
+        return exceptionFields;
     }
 
     private Map<String, Object> extractExtraFields(ILoggingEvent event) {
-        Map<String, String> mdc = event.getMDCPropertyMap();
+        Map<String, String> mdcMap = event.getMDCPropertyMap();
         List<KeyValuePair> kvPairs = event.getKeyValuePairs();
-        boolean hasMdc = mdc != null && !mdc.isEmpty();
+        boolean hasMdc = mdcMap != null && !mdcMap.isEmpty();
         boolean hasKv = kvPairs != null && !kvPairs.isEmpty();
         if (!hasMdc && !hasKv) {
             return null;
         }
-        Map<String, Object> extra = new LinkedHashMap<>();
+
+        Map<String, Object> extraFields = new LinkedHashMap<>();
         if (hasMdc) {
-            for (Map.Entry<String, String> entry : mdc.entrySet()) {
-                String key = entry.getKey();
-                if (key == null || key.isBlank()
-                        || TraceIds.MDC_TRACE_ID.equals(key)
-                        || TraceIds.MDC_SPAN_ID.equals(key)) {
-                    continue;
-                }
-                String value = entry.getValue();
-                if (value == null) {
-                    continue;
-                }
-                extra.put(key, sanitizeExtraValue(key, value));
-            }
+            collectMdcExtras(mdcMap, extraFields);
         }
         if (hasKv) {
-            for (KeyValuePair pair : kvPairs) {
-                if (pair == null || pair.key == null || pair.key.isBlank() || pair.value == null
-                        || TraceIds.MDC_TRACE_ID.equals(pair.key)
-                        || TraceIds.MDC_SPAN_ID.equals(pair.key)) {
-                    continue;
-                }
-                extra.put(pair.key, sanitizeExtraValue(pair.key, pair.value));
-            }
+            collectKeyValueExtras(kvPairs, extraFields);
         }
-        return extra.isEmpty() ? null : extra;
+        return extraFields.isEmpty() ? null : extraFields;
+    }
+
+    private void collectMdcExtras(Map<String, String> mdcMap, Map<String, Object> extraFields) {
+        for (Map.Entry<String, String> entry : mdcMap.entrySet()) {
+            var key = entry.getKey();
+            var value = entry.getValue();
+            if (isSkippedExtraKey(key) || value == null) {
+                continue;
+            }
+            extraFields.put(key, sanitizeExtraValue(key, value));
+        }
+    }
+
+    private void collectKeyValueExtras(List<KeyValuePair> kvPairs, Map<String, Object> extraFields) {
+        for (KeyValuePair pair : kvPairs) {
+            if (pair == null || isSkippedExtraKey(pair.key) || pair.value == null) {
+                continue;
+            }
+            extraFields.put(pair.key, sanitizeExtraValue(pair.key, pair.value));
+        }
     }
 
     private Object sanitizeExtraValue(String key, Object value) {
@@ -198,12 +209,18 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         return this.sanitizer.sanitizeMessage(String.valueOf(value));
     }
 
+    private static boolean isSkippedExtraKey(String key) {
+        return key == null || key.isBlank()
+                || TraceIds.MDC_TRACE_ID.equals(key)
+                || TraceIds.MDC_SPAN_ID.equals(key);
+    }
+
     private static String readMdcValue(ILoggingEvent event, String key) {
-        Map<String, String> mdc = event.getMDCPropertyMap();
-        if (mdc == null || mdc.isEmpty()) {
+        Map<String, String> mdcMap = event.getMDCPropertyMap();
+        if (mdcMap == null || mdcMap.isEmpty()) {
             return null;
         }
-        String value = mdc.get(key);
+        var value = mdcMap.get(key);
         return (value == null || value.isBlank()) ? null : value;
     }
 
@@ -216,7 +233,7 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
             return properties.getService().strip();
         }
         if (environment != null) {
-            String appName = environment.getProperty("spring.application.name");
+            var appName = environment.getProperty("spring.application.name");
             if (appName != null && !appName.isBlank()) {
                 return appName.strip();
             }
@@ -235,8 +252,9 @@ public final class SeedJsonLogFormatter implements StructuredLogFormatter<ILoggi
         if (activeProfiles.length == 0) {
             return DEFAULT_ENV;
         }
+
         // 多 Profile 并存（如 local,docker / local,prod）时优先匹配代表部署环境的 Profile
-        for (String preferred : new String[] { "prod", "docker", "demo" }) {
+        for (String preferred : PREFERRED_ENV_PROFILES) {
             for (String profile : activeProfiles) {
                 if (profile != null && preferred.equalsIgnoreCase(profile.strip())) {
                     return preferred;

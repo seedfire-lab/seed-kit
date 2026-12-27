@@ -61,11 +61,10 @@ import cn.seedfire.kit.core.trace.TraceIds;
 public class SeedWebExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(SeedWebExceptionHandler.class);
+    private static final String DEFAULT_VALIDATION_MESSAGE = "Validation failed";    // 默认参数校验失败文案
 
-    private static final String DEFAULT_VALIDATION_MESSAGE = "Validation failed";
-
-    private final SeedWebExceptionProperties properties;
-    private final ConstraintViolationExtractor constraintViolationExtractor;
+    private final SeedWebExceptionProperties properties;                          // 全局异常处理配置属性
+    private final ConstraintViolationExtractor constraintViolationExtractor;      // 可选 Bean Validation 约束违例提取器
 
     public SeedWebExceptionHandler(SeedWebExceptionProperties properties,
                                    ObjectProvider<ConstraintViolationExtractor> extractorProvider) {
@@ -82,7 +81,7 @@ public class SeedWebExceptionHandler {
     static ResponseEntity<ApiResponse<Object>> renderSeedApiException(SeedApiException ex,
                                                                       HttpServletRequest request,
                                                                       SeedWebExceptionProperties properties) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         if (ex.isServerError()) {
             log.error("[API_ERR] traceId={} status={} code={} message={}",
                     traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage(), ex);
@@ -90,7 +89,7 @@ public class SeedWebExceptionHandler {
             log.warn("[API_WARN] traceId={} status={} code={} message={}",
                     traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage());
         }
-        String message = (ex.getMessage() == null || ex.getMessage().isBlank())
+        var message = (ex.getMessage() == null || ex.getMessage().isBlank())
                 ? (ex.isServerError() ? properties.getDefaultInternalErrorMessage() : ex.errorCode())
                 : ex.getMessage();
         Object data = ex.isServerError() ? null : ex.detail();
@@ -100,38 +99,36 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler({ MethodArgumentNotValidException.class, BindException.class })
     public ResponseEntity<ApiResponse<Object>> handleBindException(BindException ex,
                                                                    HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         Map<String, String> fieldErrors = new LinkedHashMap<>();
-        for (FieldError fe : ex.getBindingResult().getFieldErrors()) {
-            fieldErrors.putIfAbsent(fe.getField(),
-                    fe.getDefaultMessage() == null ? DEFAULT_VALIDATION_MESSAGE : fe.getDefaultMessage());
+        for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
+            var errorMessage = fieldError.getDefaultMessage() == null
+                    ? DEFAULT_VALIDATION_MESSAGE
+                    : fieldError.getDefaultMessage();
+            fieldErrors.putIfAbsent(fieldError.getField(), errorMessage);
         }
-        String firstMsg = fieldErrors.values().stream().findFirst().orElse(DEFAULT_VALIDATION_MESSAGE);
-        log.warn("[API_VALIDATION] traceId={} message={}", traceId, firstMsg);
-        Object data = (this.properties.isIncludeValidationDetails() && !fieldErrors.isEmpty()) ? fieldErrors : null;
-        return jsonResponse(HttpStatus.BAD_REQUEST, CommonErrorCodes.VALIDATION_ERROR, firstMsg, data, traceId);
+        return buildValidationErrorResponse(fieldErrors, traceId, "[API_VALIDATION]");
     }
 
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ResponseEntity<ApiResponse<Object>> handleMethodValidation(HandlerMethodValidationException ex,
                                                                       HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
-        Map<String, String> errors = new LinkedHashMap<>();
-        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
-            String paramName = result.getMethodParameter().getParameterName();
-            String fallbackKey = (paramName == null || paramName.isBlank())
-                    ? "arg" + result.getMethodParameter().getParameterIndex()
+        var traceId = resolveTraceId(request);
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+        for (ParameterValidationResult validationResult : ex.getParameterValidationResults()) {
+            var paramName = validationResult.getMethodParameter().getParameterName();
+            var fallbackKey = (paramName == null || paramName.isBlank())
+                    ? "arg" + validationResult.getMethodParameter().getParameterIndex()
                     : paramName;
-            for (MessageSourceResolvable error : result.getResolvableErrors()) {
-                String key = (error instanceof FieldError fe) ? fe.getField() : fallbackKey;
-                String msg = error.getDefaultMessage() == null ? DEFAULT_VALIDATION_MESSAGE : error.getDefaultMessage();
-                errors.putIfAbsent(key, msg);
+            for (MessageSourceResolvable error : validationResult.getResolvableErrors()) {
+                var fieldKey = (error instanceof FieldError fieldError) ? fieldError.getField() : fallbackKey;
+                var errorMessage = error.getDefaultMessage() == null
+                        ? DEFAULT_VALIDATION_MESSAGE
+                        : error.getDefaultMessage();
+                fieldErrors.putIfAbsent(fieldKey, errorMessage);
             }
         }
-        String firstMsg = errors.values().stream().findFirst().orElse(DEFAULT_VALIDATION_MESSAGE);
-        log.warn("[API_VALIDATION] traceId={} message={}", traceId, firstMsg);
-        Object data = (this.properties.isIncludeValidationDetails() && !errors.isEmpty()) ? errors : null;
-        return jsonResponse(HttpStatus.BAD_REQUEST, CommonErrorCodes.VALIDATION_ERROR, firstMsg, data, traceId);
+        return buildValidationErrorResponse(fieldErrors, traceId, "[API_VALIDATION]");
     }
 
     @ExceptionHandler({
@@ -141,7 +138,7 @@ public class SeedWebExceptionHandler {
             MissingServletRequestPartException.class
     })
     public ResponseEntity<ApiResponse<Object>> handleBadRequest(Exception ex, HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.warn("[API_BAD_REQ] traceId={} ex={}", traceId, ex.getMessage());
         return jsonResponse(HttpStatus.BAD_REQUEST, CommonErrorCodes.VALIDATION_ERROR,
                 "Invalid request format or parameter type", null, traceId);
@@ -150,7 +147,7 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiResponse<Object>> handleNoResource(NoResourceFoundException ex,
                                                                 HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.debug("[API_NOT_FOUND] traceId={} path={}", traceId, request.getRequestURI());
         return jsonResponse(HttpStatus.NOT_FOUND, CommonErrorCodes.NOT_FOUND, "Resource not found", null, traceId);
     }
@@ -158,7 +155,7 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiResponse<Object>> handleMethodNotAllowed(HttpRequestMethodNotSupportedException ex,
                                                                       HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.debug("[API_METHOD_NOT_ALLOWED] traceId={} method={}", traceId, ex.getMethod());
         return jsonResponse(HttpStatus.METHOD_NOT_ALLOWED, CommonErrorCodes.METHOD_NOT_ALLOWED,
                 "Request method not supported: " + ex.getMethod(), null, traceId);
@@ -167,7 +164,7 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
     public ResponseEntity<ApiResponse<Object>> handleNotAcceptable(HttpMediaTypeNotAcceptableException ex,
                                                                    HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.debug("[API_NOT_ACCEPTABLE] traceId={} ex={}", traceId, ex.getMessage());
         return jsonResponse(HttpStatus.NOT_ACCEPTABLE, CommonErrorCodes.NOT_ACCEPTABLE,
                 "Requested media type is not acceptable", null, traceId);
@@ -176,7 +173,7 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ApiResponse<Object>> handlePayloadTooLarge(MaxUploadSizeExceededException ex,
                                                                      HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.warn("[API_PAYLOAD_TOO_LARGE] traceId={} ex={}", traceId, ex.getMessage());
         return jsonResponse(HttpStatus.CONTENT_TOO_LARGE, CommonErrorCodes.PAYLOAD_TOO_LARGE,
                 "Request payload exceeds maximum allowed size", null, traceId);
@@ -185,7 +182,7 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ApiResponse<Object>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex,
                                                                           HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.debug("[API_UNSUPPORTED_MEDIA] traceId={} contentType={}", traceId, ex.getContentType());
         return jsonResponse(HttpStatus.UNSUPPORTED_MEDIA_TYPE, CommonErrorCodes.UNSUPPORTED_MEDIA_TYPE,
                 "Unsupported content type", null, traceId);
@@ -194,36 +191,32 @@ public class SeedWebExceptionHandler {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ApiResponse<Object>> handleResponseStatus(ResponseStatusException ex,
                                                                     HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         HttpStatusCode statusCode = ex.getStatusCode();
-        int value = statusCode.value();
-        String errorCode = mapStatusToErrorCode(value);
+        int statusValue = statusCode.value();
+        var errorCode = mapStatusToErrorCode(statusValue);
 
         if (statusCode.is5xxServerError()) {
             log.error("[API_STATUS_ERR] traceId={} status={} code={} reason={}",
-                    traceId, value, errorCode, ex.getReason(), ex);
+                    traceId, statusValue, errorCode, ex.getReason(), ex);
             return jsonResponse(statusCode, errorCode, this.properties.getDefaultInternalErrorMessage(), null, traceId);
         }
 
-        if (value == 404 || value == 405 || value == 406 || value == 415) {
+        if (isQuietClientStatus(statusValue)) {
             log.debug("[API_STATUS_4XX] traceId={} status={} code={} reason={}",
-                    traceId, value, errorCode, ex.getReason());
+                    traceId, statusValue, errorCode, ex.getReason());
         } else {
             log.warn("[API_STATUS_4XX] traceId={} status={} code={} reason={}",
-                    traceId, value, errorCode, ex.getReason());
+                    traceId, statusValue, errorCode, ex.getReason());
         }
-        String message = ex.getReason();
-        if (message == null || message.isBlank()) {
-            HttpStatus resolved = HttpStatus.resolve(value);
-            message = resolved != null ? resolved.getReasonPhrase() : errorCode;
-        }
+        var message = resolveClientStatusMessage(ex.getReason(), statusValue, errorCode);
         return jsonResponse(statusCode, errorCode, message, null, traceId);
     }
 
     @ExceptionHandler(CryptoException.class)
     public ResponseEntity<ApiResponse<Object>> handleCryptoException(CryptoException ex,
                                                                      HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         log.error("[API_CRYPTO_ERR] traceId={} reason={} path={}",
                 traceId, ex.reason(), request.getRequestURI(), ex);
         return jsonResponse(HttpStatus.INTERNAL_SERVER_ERROR, CommonErrorCodes.CRYPTO_ERROR,
@@ -232,21 +225,27 @@ public class SeedWebExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Object>> handleUnexpected(Exception ex, HttpServletRequest request) {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         if (this.constraintViolationExtractor != null) {
             Map<String, String> violations = this.constraintViolationExtractor.extract(ex);
             if (violations != null) {
-                String firstMsg = violations.values().stream().findFirst().orElse(DEFAULT_VALIDATION_MESSAGE);
-                log.warn("[API_CONSTRAINT] traceId={} message={}", traceId, firstMsg);
-                Object data = (this.properties.isIncludeValidationDetails() && !violations.isEmpty())
-                        ? violations
-                        : null;
-                return jsonResponse(HttpStatus.BAD_REQUEST, CommonErrorCodes.VALIDATION_ERROR, firstMsg, data, traceId);
+                return buildValidationErrorResponse(violations, traceId, "[API_CONSTRAINT]");
             }
         }
         log.error("[API_UNEXPECTED] traceId={} path={}", traceId, request.getRequestURI(), ex);
         return jsonResponse(HttpStatus.INTERNAL_SERVER_ERROR, CommonErrorCodes.INTERNAL_ERROR,
                 this.properties.getDefaultInternalErrorMessage(), null, traceId);
+    }
+
+    // ---------- 内部响应构造与状态码映射 ----------
+
+    private ResponseEntity<ApiResponse<Object>> buildValidationErrorResponse(Map<String, String> fieldErrors,
+                                                                             String traceId,
+                                                                             String logTag) {
+        var firstMessage = fieldErrors.values().stream().findFirst().orElse(DEFAULT_VALIDATION_MESSAGE);
+        log.warn("{} traceId={} message={}", logTag, traceId, firstMessage);
+        Object data = (this.properties.isIncludeValidationDetails() && !fieldErrors.isEmpty()) ? fieldErrors : null;
+        return jsonResponse(HttpStatus.BAD_REQUEST, CommonErrorCodes.VALIDATION_ERROR, firstMessage, data, traceId);
     }
 
     private static ResponseEntity<ApiResponse<Object>> jsonResponse(HttpStatusCode status,
@@ -260,17 +259,29 @@ public class SeedWebExceptionHandler {
     }
 
     private static String resolveTraceId(HttpServletRequest request) {
-        String fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
+        var fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
         if (fromMdc != null) {
             return fromMdc;
         }
         if (request != null) {
-            Object attr = request.getAttribute(TraceIds.MDC_TRACE_ID);
-            if (attr instanceof String attrValue) {
+            Object traceAttr = request.getAttribute(TraceIds.MDC_TRACE_ID);
+            if (traceAttr instanceof String attrValue) {
                 return TraceIds.sanitizeOrNull(attrValue);
             }
         }
         return null;
+    }
+
+    private static boolean isQuietClientStatus(int statusValue) {
+        return statusValue == 404 || statusValue == 405 || statusValue == 406 || statusValue == 415;
+    }
+
+    private static String resolveClientStatusMessage(String reason, int statusValue, String fallbackErrorCode) {
+        if (reason != null && !reason.isBlank()) {
+            return reason;
+        }
+        HttpStatus resolvedStatus = HttpStatus.resolve(statusValue);
+        return resolvedStatus != null ? resolvedStatus.getReasonPhrase() : fallbackErrorCode;
     }
 
     private static String mapStatusToErrorCode(int status) {

@@ -21,7 +21,7 @@ public final class SignatureValidator {
     /** 标准 Nonce 格式正则（16~64 位字母、数字、下划线或连字符，兼容 26 位 ULID）。 */
     public static final Pattern NONCE_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{16,64}$");
 
-    private static final Pattern EPOCH_SECONDS_PATTERN = Pattern.compile("^[0-9]+$");
+    private static final Pattern EPOCH_SECONDS_PATTERN = Pattern.compile("^[0-9]+$");    // 无符号十进制秒级时间戳正则
 
     private SignatureValidator() {
     }

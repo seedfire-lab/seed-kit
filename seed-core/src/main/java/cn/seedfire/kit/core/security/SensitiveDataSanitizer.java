@@ -48,17 +48,16 @@ public final class SensitiveDataSanitizer {
             "access_key", "accesskey", "secret_key", "secretkey",
             "ak", "sk");
 
-    private static final String FORM_URLENCODED_TOKEN = "application/x-www-form-urlencoded";
+    private static final String FORM_URLENCODED_TOKEN = "application/x-www-form-urlencoded";    // 表单媒体类型匹配标识
+    private static final SensitiveDataSanitizer DEFAULT_INSTANCE = builder().build();           // 默认共享实例
 
-    private static final SensitiveDataSanitizer DEFAULT_INSTANCE = builder().build();
-
-    private final Set<String> sensitiveKeys;
-    private final String mask;
-    private final String quotedMask;
-    private final int maxQueryLength;
-    private final int maxBodySnippetBytes;
-    private final Pattern jsonStringPattern;
-    private final Pattern jsonScalarPattern;
+    private final Set<String> sensitiveKeys;     // 小写敏感键集合（不可变）
+    private final String mask;                   // 脱敏替换掩码
+    private final String quotedMask;             // 正则替换转义后的掩码
+    private final int maxQueryLength;            // Query 最大截断字符数
+    private final int maxBodySnippetBytes;       // Body 摘要最大 UTF-8 字节数
+    private final Pattern jsonStringPattern;     // JSON 字符串值敏感字段正则
+    private final Pattern jsonScalarPattern;     // JSON 数值/布尔标量敏感字段正则
 
     private SensitiveDataSanitizer(Set<String> sensitiveKeys,
                                    String mask,
@@ -73,7 +72,7 @@ public final class SensitiveDataSanitizer {
             this.jsonStringPattern = null;
             this.jsonScalarPattern = null;
         } else {
-            String alternation = sensitiveKeys.stream()
+            var alternation = sensitiveKeys.stream()
                     .map(Pattern::quote)
                     .collect(Collectors.joining("|"));
             // 兼容 JSON 字符串内转义字符（\" / \\）及截断在敏感值中间缺失闭合引号（$）的场景
@@ -100,7 +99,7 @@ public final class SensitiveDataSanitizer {
         if (rawQuery == null || rawQuery.isEmpty()) {
             return null;
         }
-        return sanitizeFormPairs(rawQuery, maxQueryLength);
+        return sanitizeFormPairs(rawQuery, this.maxQueryLength);
     }
 
     /**
@@ -110,6 +109,7 @@ public final class SensitiveDataSanitizer {
      * @param contentType HTTP {@code Content-Type} 头值（可为 {@code null}；包含
      *                    {@code application/x-www-form-urlencoded} 时按表单脱敏；
      *                    为 {@code null} 且内容不以 JSON 起始符开头时同时执行表单兜底）
+     * @return 脱敏后的请求体摘要，空输入返回 {@code null}
      */
     public String sanitizeBodySnippet(byte[] body, String contentType) {
         if (body == null || body.length == 0) {
@@ -118,11 +118,11 @@ public final class SensitiveDataSanitizer {
         if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains(FORM_URLENCODED_TOKEN)) {
             return sanitizeBodySnippet(body, true);
         }
-        String text = TextTruncators.truncateUtf8(body, maxBodySnippetBytes);
-        String jsonSanitized = sanitizeJsonText(text);
+        var truncatedBody = TextTruncators.truncateUtf8(body, this.maxBodySnippetBytes);
+        var jsonSanitized = sanitizeJsonText(truncatedBody);
         if (contentType == null || contentType.isBlank()) {
-            String stripped = jsonSanitized.stripLeading();
-            if (!stripped.startsWith("{") && !stripped.startsWith("[") && jsonSanitized.indexOf('=') >= 0) {
+            var leadingStripped = jsonSanitized.stripLeading();
+            if (!leadingStripped.startsWith("{") && !leadingStripped.startsWith("[") && jsonSanitized.indexOf('=') >= 0) {
                 return sanitizeFormPairs(jsonSanitized, Integer.MAX_VALUE);
             }
         }
@@ -134,60 +134,82 @@ public final class SensitiveDataSanitizer {
      *
      * @param body        原始请求体字节
      * @param formEncoded {@code true} 按表单键值对脱敏；{@code false} 按 JSON 字段脱敏
+     * @return 脱敏后的请求体摘要，空输入返回 {@code null}
      */
     public String sanitizeBodySnippet(byte[] body, boolean formEncoded) {
         if (body == null || body.length == 0) {
             return null;
         }
-        String text = TextTruncators.truncateUtf8(body, maxBodySnippetBytes);
-        if (formEncoded) {
-            return sanitizeFormPairs(text, Integer.MAX_VALUE);
-        }
-        return sanitizeJsonText(text);
+        var truncatedBody = TextTruncators.truncateUtf8(body, this.maxBodySnippetBytes);
+        return formEncoded ? sanitizeFormPairs(truncatedBody, Integer.MAX_VALUE) : sanitizeJsonText(truncatedBody);
     }
+
+    /** 返回不可变的敏感键集合（小写）。 */
+    public Set<String> sensitiveKeys() {
+        return this.sensitiveKeys;
+    }
+
+    /** 返回当前脱敏替换掩码。 */
+    public String mask() {
+        return this.mask;
+    }
+
+    /** 返回 Query 最大截断字符数。 */
+    public int maxQueryLength() {
+        return this.maxQueryLength;
+    }
+
+    /** 返回 Body 摘要最大 UTF-8 字节数。 */
+    public int maxBodySnippetBytes() {
+        return this.maxBodySnippetBytes;
+    }
+
+    // ---------- 内部脱敏实现 ----------
 
     String sanitizeJsonText(String text) {
-        if (jsonStringPattern == null) {
+        if (this.jsonStringPattern == null) {
             return text;
         }
-        String result = jsonStringPattern.matcher(text).replaceAll("$1" + quotedMask + "$3");
-        return jsonScalarPattern.matcher(result).replaceAll("$1\"" + quotedMask + "\"");
+        var stringMasked = this.jsonStringPattern.matcher(text).replaceAll("$1" + this.quotedMask + "$3");
+        return this.jsonScalarPattern.matcher(stringMasked).replaceAll("$1\"" + this.quotedMask + "\"");
     }
 
-    private String sanitizeFormPairs(String raw, int maxLen) {
-        StringBuilder sb = new StringBuilder(Math.min(raw.length(), Math.min(maxLen, 512)));
+    private String sanitizeFormPairs(String raw, int maxLength) {
+        var sanitizedBuilder = new StringBuilder(Math.min(raw.length(), Math.min(maxLength, 512)));
         int start = 0;
-        int len = raw.length();
-        while (start <= len && sb.length() < maxLen) {
-            int amp = raw.indexOf('&', start);
-            int end = amp < 0 ? len : amp;
+        int totalLength = raw.length();
+        while (start <= totalLength && sanitizedBuilder.length() < maxLength) {
+            int ampIndex = raw.indexOf('&', start);
+            int end = ampIndex < 0 ? totalLength : ampIndex;
             if (end > start) {
-                String pair = raw.substring(start, end);
-                int eq = pair.indexOf('=');
-                String rawKey = eq < 0 ? pair : pair.substring(0, eq);
-                if (sb.length() > 0) {
-                    sb.append('&');
+                var rawPair = raw.substring(start, end);
+                int equalsIndex = rawPair.indexOf('=');
+                var rawKey = equalsIndex < 0 ? rawPair : rawPair.substring(0, equalsIndex);
+                if (sanitizedBuilder.length() > 0) {
+                    sanitizedBuilder.append('&');
                 }
                 if (isSensitiveKey(rawKey)) {
-                    sb.append(rawKey).append('=').append(mask);
+                    sanitizedBuilder.append(rawKey).append('=').append(this.mask);
                 } else {
-                    sb.append(pair);
+                    sanitizedBuilder.append(rawPair);
                 }
             }
-            if (amp < 0) {
+            if (ampIndex < 0) {
                 break;
             }
-            start = amp + 1;
+            start = ampIndex + 1;
         }
-        return maxLen == Integer.MAX_VALUE ? sb.toString() : TextTruncators.truncate(sb.toString(), maxLen);
+        return maxLength == Integer.MAX_VALUE
+                ? sanitizedBuilder.toString()
+                : TextTruncators.truncate(sanitizedBuilder.toString(), maxLength);
     }
 
     private boolean isSensitiveKey(String rawKey) {
-        if (sensitiveKeys.isEmpty() || rawKey == null || rawKey.isEmpty()) {
+        if (this.sensitiveKeys.isEmpty() || rawKey == null || rawKey.isEmpty()) {
             return false;
         }
-        String normalized = decodePercentLenient(rawKey).strip().toLowerCase(Locale.ROOT);
-        return sensitiveKeys.contains(normalized);
+        var normalizedKey = decodePercentLenient(rawKey).strip().toLowerCase(Locale.ROOT);
+        return this.sensitiveKeys.contains(normalizedKey);
     }
 
     /** 宽松解码百分号编码与 '+'（解码失败保留原字符，绝不抛异常影响日志记录）。 */
@@ -195,54 +217,37 @@ public final class SensitiveDataSanitizer {
         if (raw.indexOf('%') < 0 && raw.indexOf('+') < 0) {
             return raw;
         }
-        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        var decodedBytes = new ByteArrayOutputStream(raw.length());
         for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c == '+') {
-                out.write(' ');
-            } else if (c == '%' && i + 2 < raw.length()) {
-                int hi = Character.digit(raw.charAt(i + 1), 16);
-                int lo = Character.digit(raw.charAt(i + 2), 16);
-                if (hi >= 0 && lo >= 0) {
-                    out.write((hi << 4) | lo);
+            char ch = raw.charAt(i);
+            if (ch == '+') {
+                decodedBytes.write(' ');
+            } else if (ch == '%' && i + 2 < raw.length()) {
+                int highNibble = Character.digit(raw.charAt(i + 1), 16);
+                int lowNibble = Character.digit(raw.charAt(i + 2), 16);
+                if (highNibble >= 0 && lowNibble >= 0) {
+                    decodedBytes.write((highNibble << 4) | lowNibble);
                     i += 2;
                     continue;
                 }
-                out.write('%');
+                decodedBytes.write('%');
             } else {
-                int cp = raw.codePointAt(i);
-                byte[] utf8 = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
-                out.write(utf8, 0, utf8.length);
-                i += Character.charCount(cp) - 1;
+                int codePoint = raw.codePointAt(i);
+                byte[] utf8Bytes = new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8);
+                decodedBytes.write(utf8Bytes, 0, utf8Bytes.length);
+                i += Character.charCount(codePoint) - 1;
             }
         }
-        return out.toString(StandardCharsets.UTF_8);
-    }
-
-    public Set<String> sensitiveKeys() {
-        return sensitiveKeys;
-    }
-
-    /** 返回当前脱敏替换掩码。 */
-    public String mask() {
-        return mask;
-    }
-
-    public int maxQueryLength() {
-        return maxQueryLength;
-    }
-
-    public int maxBodySnippetBytes() {
-        return maxBodySnippetBytes;
+        return decodedBytes.toString(StandardCharsets.UTF_8);
     }
 
     /** {@link SensitiveDataSanitizer} 构建器。 */
     public static final class Builder {
 
-        private final Set<String> keys = new LinkedHashSet<>(DEFAULT_SENSITIVE_KEYS);
-        private String mask = DEFAULT_MASK;
-        private int maxQueryLength = DEFAULT_MAX_QUERY_LENGTH;
-        private int maxBodySnippetBytes = DEFAULT_MAX_BODY_SNIPPET_BYTES;
+        private final Set<String> keys = new LinkedHashSet<>(DEFAULT_SENSITIVE_KEYS);    // 敏感键集合
+        private String mask = DEFAULT_MASK;                                              // 替换掩码
+        private int maxQueryLength = DEFAULT_MAX_QUERY_LENGTH;                           // Query 最大截断长度
+        private int maxBodySnippetBytes = DEFAULT_MAX_BODY_SNIPPET_BYTES;                // Body 摘要最大字节数
 
         private Builder() {
         }
@@ -270,7 +275,7 @@ public final class SensitiveDataSanitizer {
         /** 完全替换敏感键集合。 */
         public Builder sensitiveKeys(Collection<String> customKeys) {
             Objects.requireNonNull(customKeys, "customKeys must not be null");
-            keys.clear();
+            this.keys.clear();
             for (String key : customKeys) {
                 addNormalizedKey(key);
             }
@@ -301,13 +306,15 @@ public final class SensitiveDataSanitizer {
             return this;
         }
 
+        /** 构建不可变的 {@link SensitiveDataSanitizer} 实例。 */
         public SensitiveDataSanitizer build() {
-            return new SensitiveDataSanitizer(new LinkedHashSet<>(keys), mask, maxQueryLength, maxBodySnippetBytes);
+            return new SensitiveDataSanitizer(
+                    new LinkedHashSet<>(this.keys), this.mask, this.maxQueryLength, this.maxBodySnippetBytes);
         }
 
         private void addNormalizedKey(String key) {
             if (key != null && !key.isBlank()) {
-                keys.add(key.strip().toLowerCase(Locale.ROOT));
+                this.keys.add(key.strip().toLowerCase(Locale.ROOT));
             }
         }
     }

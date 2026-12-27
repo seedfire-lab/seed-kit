@@ -12,11 +12,9 @@ import java.util.regex.Pattern;
  */
 public final class IpAddresses {
 
-    private static final Pattern IPV4 = Pattern.compile(
-            "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
-
-    /** 仅允许 IPv6 字面量合法字符，保证 InetAddress.getByName 不会触发 DNS 查询。 */
-    private static final Pattern IPV6_CHARSET = Pattern.compile("^[0-9a-fA-F:.]+$");
+    private static final Pattern IPV4_PATTERN = Pattern.compile(
+            "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");    // 严格 IPv4 校验正则
+    private static final Pattern IPV6_CHARSET = Pattern.compile("^[0-9a-fA-F:.]+$");                     // IPv6 合法字符集（防 DNS 解析）
 
     private IpAddresses() {
     }
@@ -30,19 +28,11 @@ public final class IpAddresses {
         if (candidate == null || candidate.isBlank()) {
             return false;
         }
-        String trimmed = candidate.trim();
-        if (IPV4.matcher(trimmed).matches()) {
+        var trimmedIp = candidate.trim();
+        if (IPV4_PATTERN.matcher(trimmedIp).matches()) {
             return true;
         }
-        if (trimmed.indexOf(':') >= 0 && IPV6_CHARSET.matcher(trimmed).matches()) {
-            try {
-                InetAddress.getByName(trimmed);
-                return true;
-            } catch (UnknownHostException ex) {
-                return false;
-            }
-        }
-        return false;
+        return isCandidateIpv6(trimmedIp) && resolveWithoutDns(trimmedIp) != null;
     }
 
     /**
@@ -53,30 +43,35 @@ public final class IpAddresses {
         if (candidate == null || candidate.isBlank()) {
             return null;
         }
-        String trimmed = candidate.trim();
-        if (IPV4.matcher(trimmed).matches()) {
-            return trimmed;
+        var trimmedIp = candidate.trim();
+        if (IPV4_PATTERN.matcher(trimmedIp).matches()) {
+            return trimmedIp;
         }
-        InetAddress addr = parse(trimmed);
-        return addr == null ? null : addr.getHostAddress();
+        InetAddress parsedAddress = parse(trimmedIp);
+        return parsedAddress == null ? null : parsedAddress.getHostAddress();
     }
 
-    /**
-     * 安全解析 IPv4 / IPv6 字面量为 {@link InetAddress}（绝不触发 DNS 解析），非法输入返回 {@code null}。
-     */
+    /** 安全解析 IPv4 / IPv6 字面量为 {@link InetAddress}（绝不触发 DNS 解析），非法输入返回 {@code null}。 */
     public static InetAddress parse(String candidate) {
         if (candidate == null || candidate.isBlank()) {
             return null;
         }
-        String trimmed = candidate.trim();
-        if (IPV4.matcher(trimmed).matches()
-                || (trimmed.indexOf(':') >= 0 && IPV6_CHARSET.matcher(trimmed).matches())) {
-            try {
-                return InetAddress.getByName(trimmed);
-            } catch (UnknownHostException ex) {
-                return null;
-            }
+        var trimmedIp = candidate.trim();
+        if (IPV4_PATTERN.matcher(trimmedIp).matches() || isCandidateIpv6(trimmedIp)) {
+            return resolveWithoutDns(trimmedIp);
         }
         return null;
+    }
+
+    private static boolean isCandidateIpv6(String trimmedIp) {
+        return trimmedIp.indexOf(':') >= 0 && IPV6_CHARSET.matcher(trimmedIp).matches();
+    }
+
+    private static InetAddress resolveWithoutDns(String validatedLiteral) {
+        try {
+            return InetAddress.getByName(validatedLiteral);
+        } catch (UnknownHostException ex) {
+            return null;
+        }
     }
 }

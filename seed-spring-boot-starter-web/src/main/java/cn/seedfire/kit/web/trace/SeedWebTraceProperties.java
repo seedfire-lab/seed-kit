@@ -11,17 +11,10 @@ import cn.seedfire.kit.core.trace.TraceIds;
 @ConfigurationProperties(prefix = "seed.web.trace")
 public class SeedWebTraceProperties {
 
-    /** 是否启用 Servlet 链路追踪过滤器与 RestClient 出口透传。 */
-    private boolean enabled = true;
-
-    /** 链路追踪 HTTP 请求/响应头名称（默认 {@code X-Trace-Id}）。 */
-    private String headerName = TraceIds.HEADER_TRACE_ID;
-
-    /** 是否在 HTTP 响应头回写 {@code X-Trace-Id}。 */
-    private boolean writeResponseHeader = true;
-
-    /** {@link TraceIdFilter} 执行顺序（默认高优先级 {@code HIGHEST_PRECEDENCE + 10}）。 */
-    private int filterOrder = Ordered.HIGHEST_PRECEDENCE + 10;
+    private boolean enabled = true;                               // 是否启用 Servlet 链路追踪过滤器与 RestClient 出口透传
+    private String headerName = TraceIds.HEADER_TRACE_ID;         // 链路追踪 HTTP 请求/响应头名称（默认 X-Trace-Id）
+    private boolean writeResponseHeader = true;                   // 是否在 HTTP 响应头回写 X-Trace-Id
+    private int filterOrder = Ordered.HIGHEST_PRECEDENCE + 10;    // TraceIdFilter 执行顺序（默认 HIGHEST_PRECEDENCE + 10）
 
     public boolean isEnabled() {
         return enabled;

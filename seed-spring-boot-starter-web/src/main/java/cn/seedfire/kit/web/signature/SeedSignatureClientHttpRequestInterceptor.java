@@ -27,10 +27,10 @@ import cn.seedfire.kit.core.security.SecretValue;
  */
 public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequestInterceptor {
 
-    private final String appKey;
-    private final Supplier<SecretValue> secretKeySupplier;
-    private final SeedSignatureHeaders headers;
-    private final Clock clock;
+    private final String appKey;                              // 出站应用标识（AK）
+    private final Supplier<SecretValue> secretKeySupplier;    // 动态私钥提供器（支持运行期密钥轮换）
+    private final SeedSignatureHeaders headers;               // 签名协议头契约
+    private final Clock clock;                                // UTC 时钟源
 
     /** 使用静态密钥与标准默认签名头/UTC 时钟创建出站签名拦截器。 */
     public SeedSignatureClientHttpRequestInterceptor(String appKey, SecretValue secretKey) {
