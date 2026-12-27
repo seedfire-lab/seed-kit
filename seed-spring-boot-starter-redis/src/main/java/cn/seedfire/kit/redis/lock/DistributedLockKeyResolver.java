@@ -1,21 +1,21 @@
 package cn.seedfire.kit.redis.lock;
 
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 import org.aopalliance.intercept.MethodInvocation;
-import org.springframework.core.DefaultParameterNameDiscoverer;
-import org.springframework.core.ParameterNameDiscoverer;
 import org.springframework.expression.EvaluationContext;
+import org.springframework.expression.EvaluationException;
 import org.springframework.expression.spel.support.SimpleEvaluationContext;
 
-import cn.seedfire.kit.redis.lock.DistributedLockMetadataResolver.KeyMode;
 import cn.seedfire.kit.redis.lock.DistributedLockMetadataResolver.LockMetadata;
 
 /**
  * 分布式锁业务键解析器：基于只读 {@link SimpleEvaluationContext} 求值 SpEL，并执行空值拦截与超长可读哈希兜底。
+ *
+ * <p>当业务锁名长度超过 {@code maxKeyLength} 时，归一化为 {@code <readablePrefix>:sha256:<16位十六进制摘要>}，
+ * 其中 {@code readablePrefix} 上限为 {@code min(64, maxKeyLength - 24)}。
  */
 final class DistributedLockKeyResolver {
 
@@ -24,7 +24,6 @@ final class DistributedLockKeyResolver {
     private static final int HASH_HEX_LENGTH = 16;
     private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
-    private final ParameterNameDiscoverer parameterNameDiscoverer = new DefaultParameterNameDiscoverer();
     private final int maxKeyLength;
 
     DistributedLockKeyResolver(int maxKeyLength) {
@@ -45,8 +44,14 @@ final class DistributedLockKeyResolver {
     }
 
     private String evaluateSpel(LockMetadata metadata, MethodInvocation invocation) {
-        EvaluationContext context = buildEvaluationContext(metadata.specificMethod(), invocation);
-        Object evaluated = metadata.expression().getValue(context);
+        EvaluationContext context = buildEvaluationContext(metadata, invocation);
+        Object evaluated;
+        try {
+            evaluated = metadata.expression().getValue(context);
+        } catch (EvaluationException ex) {
+            throw new IllegalArgumentException(
+                    "Failed to evaluate @Locked.key SpEL on " + metadata.methodDisplay() + ": " + ex.getMessage(), ex);
+        }
         if (evaluated == null) {
             throw new IllegalArgumentException(
                     "Resolved distributed lock key must not be null on " + metadata.methodDisplay());
@@ -54,7 +59,7 @@ final class DistributedLockKeyResolver {
         return evaluated.toString();
     }
 
-    private EvaluationContext buildEvaluationContext(Method specificMethod, MethodInvocation invocation) {
+    private EvaluationContext buildEvaluationContext(LockMetadata metadata, MethodInvocation invocation) {
         SimpleEvaluationContext context = SimpleEvaluationContext.forReadOnlyDataBinding().build();
         Object[] args = invocation.getArguments();
         if (args == null || args.length == 0) {
@@ -67,10 +72,7 @@ final class DistributedLockKeyResolver {
             context.setVariable("a" + i, args[i]);
         }
 
-        String[] paramNames = this.parameterNameDiscoverer.getParameterNames(specificMethod);
-        if (paramNames == null && specificMethod != invocation.getMethod()) {
-            paramNames = this.parameterNameDiscoverer.getParameterNames(invocation.getMethod());
-        }
+        String[] paramNames = metadata.parameterNames();
         if (paramNames != null) {
             int limit = Math.min(paramNames.length, args.length);
             for (int i = 0; i < limit; i++) {

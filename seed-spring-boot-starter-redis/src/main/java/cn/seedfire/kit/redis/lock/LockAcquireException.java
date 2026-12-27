@@ -7,6 +7,8 @@ package cn.seedfire.kit.redis.lock;
  */
 public class LockAcquireException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     private final String lockName;    // 业务锁名称
 
     public LockAcquireException(String lockName, String message) {

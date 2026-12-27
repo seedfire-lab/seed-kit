@@ -9,6 +9,8 @@ import java.time.Duration;
  */
 public class LockTimeoutException extends LockAcquireException {
 
+    private static final long serialVersionUID = 1L;
+
     private final Duration waitTime;    // 配置的最大等待时长
 
     public LockTimeoutException(String lockName, Duration waitTime, String message) {

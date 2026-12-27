@@ -14,16 +14,20 @@ import java.lang.annotation.Target;
  * 当同时标注 {@code @Transactional} 时，内置切面顺序（{@code LOWEST_PRECEDENCE - 50}）默认位于事务外层，
  * 确保事务提交或回滚完成后再释放锁。
  *
+ * <p>支持标注在方法上或作为元注解组合使用。默认空 {@code key} 生成 {@code <SimpleClassName>:<methodName>}，
+ * 若不同包下存在同名类且方法名相同，请显式指定业务前缀避免键冲突。
+ *
  * @since 0.5.2
  */
-@Target(ElementType.METHOD)
+@Target({ElementType.METHOD, ElementType.ANNOTATION_TYPE})
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
 public @interface Locked {
 
     /**
-     * 业务锁键（支持 SpEL 表达式，如 {@code "'order:' + #orderId"} 或 {@code "#cmd.orderId"}，
-     * 也支持不含 {@code #} 与 {@code '} 的纯静态业务键如 {@code "reconcile:daily"}）。
+     * 业务锁键（支持只读 SpEL 表达式，如 {@code "'order:' + #orderId"}、{@code "#cmd.orderId"}，
+     * 仅允许访问 public getter / public 字段 / {@code record} 访问器；
+     * 若仅包含 {@code [A-Za-z0-9_.:/-]} 则直接按纯静态业务键处理，如 {@code "reconcile:daily"}）。
      *
      * <p>留空时默认生成 {@code <TargetSimpleClassName>:<methodName>}，适用于无参定时任务或全局防重。
      */

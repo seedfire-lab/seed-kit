@@ -98,9 +98,10 @@ final class DistributedLockInterceptor implements MethodInterceptor {
                     : metadata.customMessage();
             throw new LockNotAcquiredException(lockName, message);
         }
-        String message = metadata.customMessage().isEmpty()
-                ? "Timed out after " + metadata.waitTime() + " waiting for distributed lock '" + lockName + "'"
-                : metadata.customMessage();
+        String defaultMessage = Thread.currentThread().isInterrupted()
+                ? "Interrupted while waiting for distributed lock '" + lockName + "'"
+                : "Timed out after " + metadata.waitTime() + " waiting for distributed lock '" + lockName + "'";
+        String message = metadata.customMessage().isEmpty() ? defaultMessage : metadata.customMessage();
         throw new LockTimeoutException(lockName, metadata.waitTime(), message);
     }
 

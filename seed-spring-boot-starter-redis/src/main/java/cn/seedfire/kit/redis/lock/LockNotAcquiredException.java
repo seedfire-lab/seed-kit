@@ -7,6 +7,8 @@ package cn.seedfire.kit.redis.lock;
  */
 public class LockNotAcquiredException extends LockAcquireException {
 
+    private static final long serialVersionUID = 1L;
+
     public LockNotAcquiredException(String lockName, String message) {
         super(lockName, message);
     }

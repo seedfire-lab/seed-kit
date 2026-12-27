@@ -8,6 +8,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,14 +23,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.aopalliance.intercept.MethodInterceptor;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.aop.Advisor;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.aop.support.DefaultPointcutAdvisor;
 import org.springframework.aop.support.StaticMethodMatcherPointcut;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Role;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -38,6 +47,10 @@ import org.springframework.transaction.support.AbstractPlatformTransactionManage
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.util.ClassUtils;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import cn.seedfire.kit.redis.SeedRedisAutoConfiguration;
 
 @SuppressWarnings("unchecked")
@@ -50,26 +63,44 @@ class LockedAnnotationTest {
             .withPropertyValues("seed.redis.key-prefix=seedpay:");
 
     @Test
-    void runsWithoutAspectJOnClasspathAndRegistersAdvisorWithExpectedDefaultOrder() {
+    void runsWithoutAspectJOnClasspathAndEmitsNoAutoProxyingEligibilityWarnings() {
         assertThat(ClassUtils.isPresent("org.aspectj.lang.annotation.Aspect", getClass().getClassLoader()))
                 .isFalse();
 
-        InMemoryRedisHarness redis = new InMemoryRedisHarness();
-        this.baseRunner
-                .withBean(StringRedisTemplate.class, redis::template)
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThat(context).hasBean("seedDistributedLockAdvisor");
-                    Advisor advisor = context.getBean("seedDistributedLockAdvisor", Advisor.class);
-                    assertThat(advisor).isInstanceOf(Ordered.class);
-                    assertThat(((Ordered) advisor).getOrder())
-                            .isEqualTo(SeedDistributedLockAutoConfiguration.DEFAULT_ADVISOR_ORDER)
-                            .isEqualTo(Ordered.LOWEST_PRECEDENCE - 50);
-                });
+        Logger postProcessorLogger = (Logger) LoggerFactory.getLogger(
+                "org.springframework.context.support.PostProcessorRegistrationDelegate");
+        ListAppender<ILoggingEvent> appender = attachAppender(postProcessorLogger);
+        try {
+            InMemoryRedisHarness redis = new InMemoryRedisHarness();
+            this.baseRunner
+                    .withBean(StringRedisTemplate.class, redis::template)
+                    .withBean(KeyResolutionService.class)
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        assertThat(context).hasBean("seedDistributedLockAdvisor");
+                        Advisor advisor = context.getBean("seedDistributedLockAdvisor", Advisor.class);
+                        assertThat(advisor).isInstanceOf(Ordered.class);
+                        assertThat(((Ordered) advisor).getOrder())
+                                .isEqualTo(SeedDistributedLockAutoConfiguration.DEFAULT_ADVISOR_ORDER)
+                                .isEqualTo(Ordered.LOWEST_PRECEDENCE - 50);
+                    });
+
+            assertThat(appender.list)
+                    .noneMatch(event -> event.getFormattedMessage().contains("not eligible for auto-proxying"));
+        } finally {
+            postProcessorLogger.detachAppender(appender);
+        }
     }
 
     @Test
-    void backsOffWhenDisabledOrRedisAbsentAndFailsFastOnInvalidMaxKeyLength() {
+    void backsOffWhenDisabledOrRedisAbsentAndFailsFastOnInvalidProperties() {
+        // Redis absent -> advisor backs off gracefully
+        this.baseRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).doesNotHaveBean(DistributedLock.class);
+            assertThat(context).doesNotHaveBean("seedDistributedLockAdvisor");
+        });
+
         InMemoryRedisHarness redis = new InMemoryRedisHarness();
         this.baseRunner
                 .withBean(StringRedisTemplate.class, redis::template)
@@ -88,6 +119,11 @@ class LockedAnnotationTest {
                             .hasRootCauseInstanceOf(IllegalArgumentException.class)
                             .hasRootCauseMessage("seed.redis.lock.max-key-length must be between 64 and 512: 32");
                 });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withPropertyValues("seed.redis.lock.tx-guard=INVALID_MODE")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @Test
@@ -167,35 +203,52 @@ class LockedAnnotationTest {
                     assertThat(failEvents).doesNotContain("lock.acquire:seedpay:lock:inner:ORD-3001");
                 });
 
-        // Default WARN mode allows execution
-        List<String> warnEvents = new ArrayList<>();
-        InMemoryRedisHarness warnRedis = new InMemoryRedisHarness(warnEvents);
-        this.baseRunner
-                .withBean(StringRedisTemplate.class, warnRedis::template)
-                .withUserConfiguration(TxOrderConfig.class)
-                .withBean("txEvents", List.class, () -> warnEvents)
-                .run(context -> {
-                    OuterTxCaller caller = context.getBean(OuterTxCaller.class);
-                    assertThat(caller.callInnerLocked("ORD-3002")).isEqualTo("ok:ORD-3002");
-                    assertThat(warnEvents).contains("lock.acquire:seedpay:lock:inner:ORD-3002");
-                });
+        // Default WARN mode logs WARN and allows execution
+        Logger interceptorLogger = (Logger) LoggerFactory.getLogger(DistributedLockInterceptor.class);
+        ListAppender<ILoggingEvent> warnAppender = attachAppender(interceptorLogger);
+        try {
+            List<String> warnEvents = new ArrayList<>();
+            InMemoryRedisHarness warnRedis = new InMemoryRedisHarness(warnEvents);
+            this.baseRunner
+                    .withBean(StringRedisTemplate.class, warnRedis::template)
+                    .withUserConfiguration(TxOrderConfig.class)
+                    .withBean("txEvents", List.class, () -> warnEvents)
+                    .run(context -> {
+                        OuterTxCaller caller = context.getBean(OuterTxCaller.class);
+                        assertThat(caller.callInnerLocked("ORD-3002")).isEqualTo("ok:ORD-3002");
+                        assertThat(warnEvents).contains("lock.acquire:seedpay:lock:inner:ORD-3002");
+                    });
 
-        // OFF mode allows execution
-        List<String> offEvents = new ArrayList<>();
-        InMemoryRedisHarness offRedis = new InMemoryRedisHarness(offEvents);
-        this.baseRunner
-                .withBean(StringRedisTemplate.class, offRedis::template)
-                .withUserConfiguration(TxOrderConfig.class)
-                .withBean("txEvents", List.class, () -> offEvents)
-                .withPropertyValues("seed.redis.lock.tx-guard=OFF")
-                .run(context -> {
-                    OuterTxCaller caller = context.getBean(OuterTxCaller.class);
-                    assertThat(caller.callInnerLocked("ORD-3003")).isEqualTo("ok:ORD-3003");
-                });
+            assertThat(warnAppender.list).anyMatch(event ->
+                    event.getLevel() == Level.WARN
+                            && event.getFormattedMessage().contains("inner:ORD-3002")
+                            && event.getFormattedMessage().contains("active database transaction"));
+        } finally {
+            interceptorLogger.detachAppender(warnAppender);
+        }
+
+        // OFF mode logs nothing and allows execution
+        ListAppender<ILoggingEvent> offAppender = attachAppender(interceptorLogger);
+        try {
+            List<String> offEvents = new ArrayList<>();
+            InMemoryRedisHarness offRedis = new InMemoryRedisHarness(offEvents);
+            this.baseRunner
+                    .withBean(StringRedisTemplate.class, offRedis::template)
+                    .withUserConfiguration(TxOrderConfig.class)
+                    .withBean("txEvents", List.class, () -> offEvents)
+                    .withPropertyValues("seed.redis.lock.tx-guard=OFF")
+                    .run(context -> {
+                        OuterTxCaller caller = context.getBean(OuterTxCaller.class);
+                        assertThat(caller.callInnerLocked("ORD-3003")).isEqualTo("ok:ORD-3003");
+                    });
+            assertThat(offAppender.list).isEmpty();
+        } finally {
+            interceptorLogger.detachAppender(offAppender);
+        }
     }
 
     @Test
-    void supportsJdkDynamicProxyWithInterfaceAndImplOverride() {
+    void supportsJdkDynamicProxyWithInterfaceAndImplOverrideAndMetaAnnotation() {
         List<String> events = new ArrayList<>();
         InMemoryRedisHarness redis = new InMemoryRedisHarness(events);
 
@@ -210,17 +263,20 @@ class LockedAnnotationTest {
 
                     bean.interfaceDeclared("A1");
                     bean.overriddenOnImpl("B2");
+                    bean.metaAnnotated();
 
                     assertThat(events).containsExactly(
                             "lock.acquire:seedpay:lock:iface:A1",
                             "lock.unlock:seedpay:lock:iface:A1",
                             "lock.acquire:seedpay:lock:impl:B2",
-                            "lock.unlock:seedpay:lock:impl:B2");
+                            "lock.unlock:seedpay:lock:impl:B2",
+                            "lock.acquire:seedpay:lock:meta:daily-job",
+                            "lock.unlock:seedpay:lock:meta:daily-job");
                 });
     }
 
     @Test
-    void resolvesDefaultStaticSpelRecordSuperclassAndTruncatesLongKeys() {
+    void resolvesDefaultStaticSpelRecordSuperclassAliasesAndExactSha256Truncation() throws Exception {
         List<String> events = new ArrayList<>();
         InMemoryRedisHarness redis = new InMemoryRedisHarness(events);
 
@@ -235,28 +291,27 @@ class LockedAnnotationTest {
                     service.staticKey();
                     service.recordAndSuperclassKey(new ChildPayload("TENANT-1", "REC-99"));
                     service.positionalKey("POS-7");
+                    service.aliasPositionalKey("ALIAS-8");
 
-                    String longPart = "x".repeat(120);
-                    service.dynamicKey("prefix:" + longPart);
+                    String rawLongKey = "prefix:" + "x".repeat(120);
+                    service.dynamicKey(rawLongKey);
 
                     assertThat(events).contains(
                             "lock.acquire:seedpay:lock:KeyResolutionService:defaultMethodKey",
                             "lock.acquire:seedpay:lock:reconcile:daily",
                             "lock.acquire:seedpay:lock:TENANT-1:REC-99",
-                            "lock.acquire:seedpay:lock:pos:POS-7");
+                            "lock.acquire:seedpay:lock:pos:POS-7",
+                            "lock.acquire:seedpay:lock:alias:ALIAS-8");
 
-                    String acquiredLongKey = events.stream()
-                            .filter(e -> e.startsWith("lock.acquire:seedpay:lock:prefix:"))
-                            .findFirst()
-                            .orElseThrow();
-                    String lockName = acquiredLongKey.substring("lock.acquire:seedpay:lock:".length());
-                    assertThat(lockName.length()).isLessThanOrEqualTo(96);
-                    assertThat(lockName).startsWith("prefix:").contains(":sha256:");
+                    String expectedHash16 = expectedSha256Hex16(rawLongKey);
+                    String expectedTruncated = rawLongKey.substring(0, 64) + ":sha256:" + expectedHash16;
+                    assertThat(expectedTruncated.length()).isLessThanOrEqualTo(96);
+                    assertThat(events).contains("lock.acquire:seedpay:lock:" + expectedTruncated);
                 });
     }
 
     @Test
-    void blocksUnsafeSpelNullBlankAndIllegalKeyCharacters() {
+    void blocksUnsafeSpelNullBlankDereferenceAndIllegalKeyCharacters() {
         InMemoryRedisHarness redis = new InMemoryRedisHarness();
 
         this.baseRunner
@@ -265,8 +320,18 @@ class LockedAnnotationTest {
                 .run(context -> {
                     KeyResolutionService service = context.getBean(KeyResolutionService.class);
 
+                    // T(...) must be evaluated as SpEL and rejected by SimpleEvaluationContext
                     assertThatThrownBy(service::unsafeTypeSpel)
-                            .isInstanceOf(SpelEvaluationException.class);
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("KeyResolutionService#unsafeTypeSpel")
+                            .hasCauseInstanceOf(SpelEvaluationException.class);
+
+                    // Null dereference wrapped cleanly with method context
+                    assertThatThrownBy(() -> service.recordAndSuperclassKey(null))
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("KeyResolutionService#recordAndSuperclassKey")
+                            .hasCauseInstanceOf(SpelEvaluationException.class);
+
                     assertThatThrownBy(() -> service.dynamicKey(null))
                             .isInstanceOf(IllegalArgumentException.class)
                             .hasMessageContaining("must not be null");
@@ -298,17 +363,19 @@ class LockedAnnotationTest {
 
                     assertThatThrownBy(() -> service.blockingTimeout("contended-key"))
                             .isInstanceOf(LockTimeoutException.class)
+                            .hasMessageContaining("Timed out after")
                             .satisfies(ex -> {
                                 LockTimeoutException timeoutEx = (LockTimeoutException) ex;
                                 assertThat(timeoutEx.lockName()).isEqualTo("contended-key");
                                 assertThat(timeoutEx.waitTime()).isEqualTo(Duration.ofMillis(80));
                             });
 
-                    // Interrupt during wait exits promptly and preserves interrupt flag
+                    // Interrupt during wait exits promptly, reports interruption, and preserves interrupt flag
                     Thread.currentThread().interrupt();
                     try {
                         assertThatThrownBy(() -> service.blockingTimeout("contended-key"))
-                                .isInstanceOf(LockTimeoutException.class);
+                                .isInstanceOf(LockTimeoutException.class)
+                                .hasMessageContaining("Interrupted while waiting");
                         assertThat(Thread.currentThread().isInterrupted()).isTrue();
                     } finally {
                         Thread.interrupted();
@@ -322,7 +389,7 @@ class LockedAnnotationTest {
     }
 
     @Test
-    void failsFastWhenSkipUsedOnPrimitiveReturnTypeOrInvalidDurationDeclared() {
+    void failsFastOnInvalidAnnotationDeclarations() {
         InMemoryRedisHarness redis = new InMemoryRedisHarness();
 
         this.baseRunner
@@ -339,15 +406,73 @@ class LockedAnnotationTest {
 
         this.baseRunner
                 .withBean(StringRedisTemplate.class, redis::template)
-                .withBean(InvalidDurationService.class)
+                .withBean(InvalidShortLeaseService.class)
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure())
+                            .hasMessageContaining("Invalid @Locked duration on InvalidShortLeaseService#tooShortLease")
                             .hasRootCauseInstanceOf(IllegalArgumentException.class)
-                            .hasRootCauseMessage(
-                                    "Invalid @Locked duration on InvalidDurationService#tooShortLease: "
-                                            + "leaseTime must be between PT0.1S and PT24H: PT0.01S");
+                            .hasRootCauseMessage("leaseTime must be between PT0.1S and PT24H: PT0.01S");
                 });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withBean(InvalidLongLeaseService.class)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasMessageContaining("InvalidLongLeaseService#tooLongLease")
+                            .hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withBean(InvalidNegativeWaitService.class)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasMessageContaining("InvalidNegativeWaitService#negativeWait")
+                            .hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withBean(InvalidExcessiveWaitService.class)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasMessageContaining("InvalidExcessiveWaitService#tooLongWait")
+                            .hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+
+        this.baseRunner
+                .withBean(StringRedisTemplate.class, redis::template)
+                .withBean(InvalidSpelSyntaxService.class)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasMessageContaining("Invalid SpEL expression in @Locked.key");
+                });
+    }
+
+    private static ListAppender<ILoggingEvent> attachAppender(Logger logger) {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
+    }
+
+    private static String expectedSha256Hex16(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) {
+                sb.append(String.format("%02x", digest[i]));
+            }
+            return sb.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     // ---------- 测试桩与夹具 ----------
@@ -442,7 +567,9 @@ class LockedAnnotationTest {
     @Configuration
     static class OuterLogAdvisorConfig {
 
+        // 与 SeedMethodLogAutoConfiguration 一致，须标注 ROLE_INFRASTRUCTURE 才会被 InfrastructureAdvisorAutoProxyCreator 应用
         @Bean
+        @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
         Advisor outerLogSimulatorAdvisor(List<String> txEvents) {
             StaticMethodMatcherPointcut pointcut = new StaticMethodMatcherPointcut() {
                 @Override
@@ -501,6 +628,12 @@ class LockedAnnotationTest {
         }
     }
 
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.RUNTIME)
+    @Locked(key = "meta:daily-job", onFail = Locked.FailStrategy.SKIP)
+    @interface DailyJobLock {
+    }
+
     interface LockableContract {
 
         @Locked(key = "'iface:' + #p0")
@@ -508,6 +641,9 @@ class LockedAnnotationTest {
 
         @Locked(key = "'iface-ignored:' + #p0")
         void overriddenOnImpl(String id);
+
+        @DailyJobLock
+        void metaAnnotated();
     }
 
     @Configuration
@@ -523,6 +659,10 @@ class LockedAnnotationTest {
                 @Override
                 @Locked(key = "'impl:' + #p0")
                 public void overriddenOnImpl(String id) {
+                }
+
+                @Override
+                public void metaAnnotated() {
                 }
             };
         }
@@ -574,6 +714,10 @@ class LockedAnnotationTest {
         public void positionalKey(String id) {
         }
 
+        @Locked(key = "'alias:' + #a0")
+        public void aliasPositionalKey(String id) {
+        }
+
         @Locked(key = "#key")
         public void dynamicKey(String key) {
         }
@@ -623,10 +767,38 @@ class LockedAnnotationTest {
         }
     }
 
-    static class InvalidDurationService {
+    static class InvalidShortLeaseService {
 
         @Locked(key = "bad-lease", leaseTime = "10ms")
         public void tooShortLease() {
+        }
+    }
+
+    static class InvalidLongLeaseService {
+
+        @Locked(key = "bad-lease-long", leaseTime = "48h")
+        public void tooLongLease() {
+        }
+    }
+
+    static class InvalidNegativeWaitService {
+
+        @Locked(key = "bad-wait-neg", waitTime = "-1s")
+        public void negativeWait() {
+        }
+    }
+
+    static class InvalidExcessiveWaitService {
+
+        @Locked(key = "bad-wait-long", waitTime = "120s")
+        public void tooLongWait() {
+        }
+    }
+
+    static class InvalidSpelSyntaxService {
+
+        @Locked(key = "'unclosed")
+        public void brokenSpel() {
         }
     }
 }

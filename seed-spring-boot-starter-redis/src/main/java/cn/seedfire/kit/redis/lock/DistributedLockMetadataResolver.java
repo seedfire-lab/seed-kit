@@ -3,9 +3,12 @@ package cn.seedfire.kit.redis.lock;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.convert.DurationStyle;
+import org.springframework.core.DefaultParameterNameDiscoverer;
+import org.springframework.core.ParameterNameDiscoverer;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.expression.Expression;
 import org.springframework.expression.ExpressionParser;
@@ -18,6 +21,8 @@ import org.springframework.util.ClassUtils;
 final class DistributedLockMetadataResolver {
 
     private static final ExpressionParser SPEL_PARSER = new SpelExpressionParser();
+    private static final ParameterNameDiscoverer PARAMETER_NAME_DISCOVERER = new DefaultParameterNameDiscoverer();
+    private static final Pattern STATIC_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9_.:/\\-]+$");
 
     private final ConcurrentHashMap<MethodClassKey, LockMetadata> cache = new ConcurrentHashMap<>();
 
@@ -50,6 +55,9 @@ final class DistributedLockMetadataResolver {
         validateReturnType(specificMethod, annotation.onFail(), methodDisplay);
 
         KeySpec keySpec = compileKeySpec(annotation.key(), userClass, specificMethod, methodDisplay);
+        String[] parameterNames = keySpec.mode() == KeyMode.SPEL
+                ? resolveParameterNames(specificMethod, method)
+                : null;
         String customMessage = annotation.message() == null ? "" : annotation.message().strip();
 
         return new LockMetadata(
@@ -59,10 +67,19 @@ final class DistributedLockMetadataResolver {
                 keySpec.mode(),
                 keySpec.staticKey(),
                 keySpec.expression(),
+                parameterNames,
                 leaseTime,
                 waitTime,
                 annotation.onFail(),
                 customMessage);
+    }
+
+    private static String[] resolveParameterNames(Method specificMethod, Method declaredMethod) {
+        String[] names = PARAMETER_NAME_DISCOVERER.getParameterNames(specificMethod);
+        if (names == null && specificMethod != declaredMethod) {
+            names = PARAMETER_NAME_DISCOVERER.getParameterNames(declaredMethod);
+        }
+        return names;
     }
 
     private static Duration parseDuration(String raw, String attributeName, String methodDisplay) {
@@ -104,7 +121,7 @@ final class DistributedLockMetadataResolver {
             return new KeySpec(KeyMode.DEFAULT_METHOD, userClass.getSimpleName() + ":" + specificMethod.getName(), null);
         }
         String trimmed = rawKey.strip();
-        if (!trimmed.contains("#") && !trimmed.contains("'")) {
+        if (STATIC_KEY_PATTERN.matcher(trimmed).matches()) {
             return new KeySpec(KeyMode.STATIC, trimmed, null);
         }
         try {
@@ -117,7 +134,7 @@ final class DistributedLockMetadataResolver {
 
     enum KeyMode {
         DEFAULT_METHOD,    // 默认 <SimpleClassName>:<methodName>
-        STATIC,            // 纯静态业务键（不含 # 与 '）
+        STATIC,            // 纯静态业务键（严格匹配 [A-Za-z0-9_.:/-]+）
         SPEL               // SpEL 动态表达式
     }
 
@@ -128,13 +145,14 @@ final class DistributedLockMetadataResolver {
             KeyMode keyMode,                    // 键解析模式
             String staticKey,                   // 默认键或静态键
             Expression expression,              // 预编译 SpEL 表达式（仅 SPEL 模式非空）
+            String[] parameterNames,            // 预解析参数名数组（仅 SPEL 模式按需缓存）
             Duration leaseTime,                 // 租约有效期
             Duration waitTime,                  // 最大等待时长
             Locked.FailStrategy onFail,         // 获取锁失败策略
             String customMessage                // 自定义失败提示文案
     ) {
         static final LockMetadata UNMATCHED = new LockMetadata(
-                false, null, null, null, null, null, null, null, null, null);
+                false, null, null, null, null, null, null, null, null, null, null);
     }
 
     private record KeySpec(

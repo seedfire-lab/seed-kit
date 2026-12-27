@@ -234,7 +234,21 @@ seed:
   - **`SeedSlidingWindowRateLimiter`**：基于 Redis 服务端 `TIME` + `ZSET` 的原子滑动窗口限流，支持 `permits > 1` 的精确 `remaining` 与 `retryAfter` 计算及 `reset`。
 
 ```java
-// 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500
+// 1. 声明式 @Locked（与 @Transactional 同用时，切面自动保证：先抢锁 -> 开启事务 -> 事务提交/回滚 -> 释放锁）
+@Locked(key = "'bill:approve:' + #billId", leaseTime = "30s", waitTime = "3s")
+@Transactional
+public void approveBill(long billId) {
+    // 业务状态机流转（切忌在外层 @Transactional 内调用内层 @Locked 方法，避免锁提前释放或占着连接等锁）
+}
+
+// 2. 定时任务防重（未抢到锁静默跳过，不抛异常）
+@Scheduled(cron = "0 */5 * * * ?")
+@Locked(key = "reconcile:daily", leaseTime = "60s", onFail = Locked.FailStrategy.SKIP)
+public void runDailyReconcile() {
+    // 短任务防重执行（若任务耗时可能接近 leaseTime，请改用 DistributedLock.tryLock + 显式 renew）
+}
+
+// 3. 衔接 v0.4.0 认证与签名钩子：将 Redis 故障显式映射为 503，避免退化为 500
 @Override
 protected boolean tryAcquireNonce(String appKey, String nonce) {
     try {
