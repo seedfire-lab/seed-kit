@@ -14,9 +14,9 @@ public final class SecretGenerator {
     /** 去除 {@code 0/O/1/I} 易混淆字符的 32 进制可读字符集（长度 32 = 2^5，无取模偏差）。 */
     public static final String READABLE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final Base64.Encoder URL_SAFE_ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final HexFormat LOWER_HEX = HexFormat.of();
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();                                // 安全随机源
+    private static final Base64.Encoder URL_SAFE_ENCODER = Base64.getUrlEncoder().withoutPadding();      // URL 安全无填充 Base64 编码器
+    private static final HexFormat LOWER_HEX = HexFormat.of();                                           // 小写十六进制格式化器
 
     private SecretGenerator() {
     }
@@ -47,6 +47,8 @@ public final class SecretGenerator {
      * @param prefix      可选前缀（为空或空白时不加前缀；非空时自动与首组以 {@code -} 连接，末尾已带 {@code -} 不重复拼接）
      * @param groups      分组数量（须 {@code >= 1}）
      * @param groupLength 每组字符数（须 {@code >= 1}）
+     * @return 生成的可读短口令
+     * @throws IllegalArgumentException {@code groups < 1} 或 {@code groupLength < 1} 时抛出
      */
     public static String randomReadableCode(String prefix, int groups, int groupLength) {
         if (groups < 1) {
@@ -55,24 +57,26 @@ public final class SecretGenerator {
         if (groupLength < 1) {
             throw new IllegalArgumentException("groupLength must be >= 1: " + groupLength);
         }
+
         int alphabetLength = READABLE_ALPHABET.length();
-        StringBuilder sb = new StringBuilder(groups * (groupLength + 1) + 8);
+        var codeBuilder = new StringBuilder(groups * (groupLength + 1) + 8);
         if (prefix != null && !prefix.isBlank()) {
-            String cleanPrefix = prefix.strip();
-            sb.append(cleanPrefix);
+            var cleanPrefix = prefix.strip();
+            codeBuilder.append(cleanPrefix);
             if (!cleanPrefix.endsWith("-")) {
-                sb.append('-');
+                codeBuilder.append('-');
             }
         }
-        for (int g = 0; g < groups; g++) {
-            if (g > 0) {
-                sb.append('-');
+
+        for (int groupIndex = 0; groupIndex < groups; groupIndex++) {
+            if (groupIndex > 0) {
+                codeBuilder.append('-');
             }
-            for (int i = 0; i < groupLength; i++) {
-                sb.append(READABLE_ALPHABET.charAt(SECURE_RANDOM.nextInt(alphabetLength)));
+            for (int charIndex = 0; charIndex < groupLength; charIndex++) {
+                codeBuilder.append(READABLE_ALPHABET.charAt(SECURE_RANDOM.nextInt(alphabetLength)));
             }
         }
-        return sb.toString();
+        return codeBuilder.toString();
     }
 
     private static byte[] randomBytes(int numBytes) {

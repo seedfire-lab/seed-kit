@@ -17,7 +17,7 @@ import reactor.core.publisher.Mono;
  */
 public class TraceIdExchangeFilterFunction implements ExchangeFilterFunction {
 
-    private final String headerName;
+    private final String headerName;    // 出口请求透传的链路追踪头名称
 
     public TraceIdExchangeFilterFunction() {
         this(TraceIds.HEADER_TRACE_ID);

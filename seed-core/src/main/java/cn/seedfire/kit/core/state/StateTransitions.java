@@ -17,8 +17,8 @@ import java.util.function.Supplier;
  */
 public final class StateTransitions<E extends Enum<E>> {
 
-    private final Class<E> enumType;
-    private final EnumMap<E, Set<E>> transitions;
+    private final Class<E> enumType;              // 状态枚举类类型
+    private final EnumMap<E, Set<E>> transitions; // 每个状态对应的合法目标状态集合（不可变）
 
     private StateTransitions(Class<E> enumType, EnumMap<E, Set<E>> transitions) {
         this.enumType = enumType;
@@ -35,12 +35,16 @@ public final class StateTransitions<E extends Enum<E>> {
         if (from == null || to == null) {
             return false;
         }
-        Set<E> allowed = this.transitions.get(from);
-        return allowed != null && allowed.contains(to);
+        Set<E> allowedTargets = this.transitions.get(from);
+        return allowedTargets != null && allowedTargets.contains(to);
     }
 
     /**
      * 断言从 {@code from} 迁移到 {@code to} 合法，非法时抛出 {@link IllegalStateException}。
+     *
+     * @param from 当前状态
+     * @param to   目标状态
+     * @throws IllegalStateException 迁移边未注册时抛出
      */
     public void requireTransition(E from, E to) {
         if (!canTransition(from, to)) {
@@ -51,12 +55,18 @@ public final class StateTransitions<E extends Enum<E>> {
 
     /**
      * 断言从 {@code from} 迁移到 {@code to} 合法，非法时抛出由调用方提供的异常（如 {@code SeedApiException.conflict(...)}）。
+     *
+     * @param from              当前状态
+     * @param to                目标状态
+     * @param exceptionSupplier 非法迁移时的异常工厂（非 {@code null}）
+     * @param <X>               异常类型
+     * @throws X 迁移边未注册时抛出
      */
     public <X extends Throwable> void requireTransition(E from, E to, Supplier<X> exceptionSupplier) throws X {
         Objects.requireNonNull(exceptionSupplier, "exceptionSupplier must not be null");
         if (!canTransition(from, to)) {
-            X ex = exceptionSupplier.get();
-            throw Objects.requireNonNull(ex, "exceptionSupplier returned null");
+            X exception = exceptionSupplier.get();
+            throw Objects.requireNonNull(exception, "exceptionSupplier returned null");
         }
     }
 
@@ -80,9 +90,9 @@ public final class StateTransitions<E extends Enum<E>> {
     /** {@link StateTransitions} 构建器。 */
     public static final class Builder<E extends Enum<E>> {
 
-        private final Class<E> enumType;
-        private final EnumMap<E, EnumSet<E>> mutableTransitions;
-        private final EnumSet<E> explicitTerminals;
+        private final Class<E> enumType;                         // 状态枚举类类型
+        private final EnumMap<E, EnumSet<E>> mutableTransitions; // 构建期可变迁移表
+        private final EnumSet<E> explicitTerminals;              // 显式声明的终态集合
 
         private Builder(Class<E> enumType) {
             this.enumType = Objects.requireNonNull(enumType, "enumType must not be null");
@@ -95,10 +105,10 @@ public final class StateTransitions<E extends Enum<E>> {
         public final Builder<E> allow(E from, E... targets) {
             Objects.requireNonNull(from, "from state must not be null");
             Objects.requireNonNull(targets, "targets must not be null");
-            EnumSet<E> set = this.mutableTransitions.computeIfAbsent(from, k -> EnumSet.noneOf(this.enumType));
+            EnumSet<E> targetSet = this.mutableTransitions.computeIfAbsent(from, k -> EnumSet.noneOf(this.enumType));
             for (E target : targets) {
                 Objects.requireNonNull(target, "target state must not be null");
-                set.add(target);
+                targetSet.add(target);
             }
             return this;
         }
@@ -107,17 +117,15 @@ public final class StateTransitions<E extends Enum<E>> {
         public Builder<E> allowAll(E from, Collection<E> targets) {
             Objects.requireNonNull(from, "from state must not be null");
             Objects.requireNonNull(targets, "targets must not be null");
-            EnumSet<E> set = this.mutableTransitions.computeIfAbsent(from, k -> EnumSet.noneOf(this.enumType));
+            EnumSet<E> targetSet = this.mutableTransitions.computeIfAbsent(from, k -> EnumSet.noneOf(this.enumType));
             for (E target : targets) {
                 Objects.requireNonNull(target, "target state must not be null");
-                set.add(target);
+                targetSet.add(target);
             }
             return this;
         }
 
-        /**
-         * 显式声明终态；若在 {@link #build()} 时发现终态同时配置了出边将抛出 {@link IllegalStateException} 以防误配。
-         */
+        /** 显式声明终态；若在 {@link #build()} 时发现终态同时配置了出边将抛出 {@link IllegalStateException} 以防误配。 */
         @SafeVarargs
         public final Builder<E> terminal(E... states) {
             Objects.requireNonNull(states, "states must not be null");
@@ -130,6 +138,11 @@ public final class StateTransitions<E extends Enum<E>> {
 
         /** 构建不可变的 {@link StateTransitions} 实例。 */
         public StateTransitions<E> build() {
+            assertTerminalsHaveNoOutgoingEdges();
+            return new StateTransitions<>(this.enumType, freezeTransitions());
+        }
+
+        private void assertTerminalsHaveNoOutgoingEdges() {
             for (E terminal : this.explicitTerminals) {
                 EnumSet<E> targets = this.mutableTransitions.get(terminal);
                 if (targets != null && !targets.isEmpty()) {
@@ -137,16 +150,19 @@ public final class StateTransitions<E extends Enum<E>> {
                             "Terminal state " + terminal + " must not have outgoing transitions: " + targets);
                 }
             }
-            EnumMap<E, Set<E>> frozen = new EnumMap<>(this.enumType);
+        }
+
+        private EnumMap<E, Set<E>> freezeTransitions() {
+            EnumMap<E, Set<E>> frozenTransitions = new EnumMap<>(this.enumType);
             for (E constant : this.enumType.getEnumConstants()) {
                 EnumSet<E> targets = this.mutableTransitions.get(constant);
                 if (targets == null || targets.isEmpty()) {
-                    frozen.put(constant, Collections.emptySet());
+                    frozenTransitions.put(constant, Collections.emptySet());
                 } else {
-                    frozen.put(constant, Collections.unmodifiableSet(EnumSet.copyOf(targets)));
+                    frozenTransitions.put(constant, Collections.unmodifiableSet(EnumSet.copyOf(targets)));
                 }
             }
-            return new StateTransitions<>(this.enumType, frozen);
+            return frozenTransitions;
         }
     }
 }

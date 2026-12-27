@@ -14,7 +14,7 @@ import io.micrometer.context.ThreadLocalAccessor;
  */
 public final class MdcTraceThreadLocalAccessor implements ThreadLocalAccessor<String> {
 
-    private final String mdcKey;
+    private final String mdcKey;    // 绑定的单个 SLF4J MDC 键名（如 traceId / spanId）
 
     public MdcTraceThreadLocalAccessor(String mdcKey) {
         if (mdcKey == null || mdcKey.isBlank()) {

@@ -27,13 +27,10 @@ public final class ForwardedIpResolver {
     /** 标准多跳代理转发头。 */
     public static final String HEADER_X_FORWARDED_FOR = "X-Forwarded-For";
 
-    private final List<CidrRule> trustedProxyRules;
-
-    private final List<String> invalidTrustedProxies;
-
-    private final boolean preferXRealIp;
-
-    private final boolean allowXffFallback;
+    private final List<CidrRule> trustedProxyRules;    // 已解析的可信代理 CIDR 规则集
+    private final List<String> invalidTrustedProxies;  // 构造时无法解析的非法代理配置条目
+    private final boolean preferXRealIp;               // 可信代理场景下是否优先取 X-Real-IP
+    private final boolean allowXffFallback;            // 是否允许回退解析 X-Forwarded-For
 
     /**
      * 创建真实客户端 IP 提取器。
@@ -45,44 +42,44 @@ public final class ForwardedIpResolver {
     public ForwardedIpResolver(Collection<String> trustedProxies,
                                boolean preferXRealIp,
                                boolean allowXffFallback) {
-        List<CidrRule> rules = new ArrayList<>();
-        List<String> invalid = new ArrayList<>();
+        List<CidrRule> validRules = new ArrayList<>();
+        List<String> invalidEntries = new ArrayList<>();
         if (trustedProxies != null) {
-            for (String entry : trustedProxies) {
-                if (entry == null || entry.isBlank()) {
+            for (String rawEntry : trustedProxies) {
+                if (rawEntry == null || rawEntry.isBlank()) {
                     continue;
                 }
-                CidrRule rule = CidrRule.tryParse(entry);
-                if (rule != null) {
-                    rules.add(rule);
+                var parsedRule = CidrRule.tryParse(rawEntry);
+                if (parsedRule != null) {
+                    validRules.add(parsedRule);
                 } else {
-                    invalid.add(entry.trim());
+                    invalidEntries.add(rawEntry.trim());
                 }
             }
         }
-        this.trustedProxyRules = List.copyOf(rules);
-        this.invalidTrustedProxies = List.copyOf(invalid);
+        this.trustedProxyRules = List.copyOf(validRules);
+        this.invalidTrustedProxies = List.copyOf(invalidEntries);
         this.preferXRealIp = preferXRealIp;
         this.allowXffFallback = allowXffFallback;
     }
 
     /** 返回构造时未能解析的非法可信代理条目列表（不可变），便于应用启动期输出告警日志排查配置笔误。 */
     public List<String> invalidTrustedProxies() {
-        return invalidTrustedProxies;
+        return this.invalidTrustedProxies;
     }
 
     /** 判断给定对端 IP 是否命中可信代理白名单。 */
     public boolean isTrustedProxy(String remoteIp) {
-        if (trustedProxyRules.isEmpty()) {
+        if (this.trustedProxyRules.isEmpty()) {
             return false;
         }
-        InetAddress addr = IpAddresses.parse(remoteIp);
-        if (addr == null) {
+        InetAddress parsedAddress = IpAddresses.parse(remoteIp);
+        if (parsedAddress == null) {
             return false;
         }
-        byte[] bytes = addr.getAddress();
-        for (CidrRule rule : trustedProxyRules) {
-            if (rule.matches(bytes)) {
+        byte[] addressBytes = parsedAddress.getAddress();
+        for (CidrRule rule : this.trustedProxyRules) {
+            if (rule.matches(addressBytes)) {
                 return true;
             }
         }
@@ -95,33 +92,47 @@ public final class ForwardedIpResolver {
      * @param remoteIp      TCP 直连对端 IP
      * @param xRealIp       请求头 {@code X-Real-IP} 值（可空）
      * @param xForwardedFor 请求头 {@code X-Forwarded-For} 值（可空）
+     * @return 规范化后的真实客户端 IP，或 {@link #UNKNOWN}
      */
     public String resolve(String remoteIp, String xRealIp, String xForwardedFor) {
-        String normalizedRemote = IpAddresses.normalize(remoteIp);
-        if (normalizedRemote == null) {
+        var normalizedRemoteIp = IpAddresses.normalize(remoteIp);
+        if (normalizedRemoteIp == null) {
             return UNKNOWN;
         }
-        if (!isTrustedProxy(normalizedRemote)) {
-            return normalizedRemote;
+        if (!isTrustedProxy(normalizedRemoteIp)) {
+            return normalizedRemoteIp;
         }
 
-        if (preferXRealIp) {
-            String candidate = IpAddresses.normalize(xRealIp);
-            if (candidate != null) {
-                return candidate;
+        // 优先尝试 X-Real-IP
+        if (this.preferXRealIp) {
+            var candidateIp = IpAddresses.normalize(xRealIp);
+            if (candidateIp != null) {
+                return candidateIp;
             }
         }
 
-        if (allowXffFallback && xForwardedFor != null && !xForwardedFor.isBlank()) {
-            String[] hops = xForwardedFor.split(",");
-            for (int i = hops.length - 1; i >= 0; i--) {
-                String hop = IpAddresses.normalize(hops[i]);
-                if (hop != null && !isTrustedProxy(hop)) {
-                    return hop;
-                }
+        // 按需回退解析 X-Forwarded-For（从右向左跳过可信代理）
+        if (this.allowXffFallback) {
+            var forwardedClientIp = resolveFromXForwardedFor(xForwardedFor);
+            if (forwardedClientIp != null) {
+                return forwardedClientIp;
             }
         }
 
-        return normalizedRemote;
+        return normalizedRemoteIp;
+    }
+
+    private String resolveFromXForwardedFor(String xForwardedFor) {
+        if (xForwardedFor == null || xForwardedFor.isBlank()) {
+            return null;
+        }
+        String[] hops = xForwardedFor.split(",");
+        for (int i = hops.length - 1; i >= 0; i--) {
+            var normalizedHop = IpAddresses.normalize(hops[i]);
+            if (normalizedHop != null && !isTrustedProxy(normalizedHop)) {
+                return normalizedHop;
+            }
+        }
+        return null;
     }
 }

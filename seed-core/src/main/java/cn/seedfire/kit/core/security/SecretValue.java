@@ -16,9 +16,9 @@ import java.util.Objects;
  */
 public final class SecretValue {
 
-    private static final String REDACTED = "[REDACTED]";
+    private static final String REDACTED = "[REDACTED]";    // toString() 固定脱敏占位文案
 
-    private final String raw;
+    private final String raw;                               // 封装的敏感原始字符串（允许为 null）
 
     public SecretValue(String raw) {
         this.raw = raw;

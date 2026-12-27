@@ -17,21 +17,21 @@ public class MdcTaskDecorator implements TaskDecorator {
     public Runnable decorate(Runnable runnable) {
         Map<String, String> parentContext = MDC.getCopyOfContextMap();
         return () -> {
-            Map<String, String> previous = MDC.getCopyOfContextMap();
+            Map<String, String> previousContext = MDC.getCopyOfContextMap();
             try {
-                if (parentContext == null || parentContext.isEmpty()) {
-                    MDC.clear();
-                } else {
-                    MDC.setContextMap(parentContext);
-                }
+                applyMdcContext(parentContext);
                 runnable.run();
             } finally {
-                if (previous == null || previous.isEmpty()) {
-                    MDC.clear();
-                } else {
-                    MDC.setContextMap(previous);
-                }
+                applyMdcContext(previousContext);
             }
         };
+    }
+
+    private static void applyMdcContext(Map<String, String> contextMap) {
+        if (contextMap == null || contextMap.isEmpty()) {
+            MDC.clear();
+        } else {
+            MDC.setContextMap(contextMap);
+        }
     }
 }

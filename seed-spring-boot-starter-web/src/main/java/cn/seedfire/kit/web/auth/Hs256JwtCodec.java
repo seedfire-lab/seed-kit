@@ -46,15 +46,15 @@ public final class Hs256JwtCodec {
     /** 允许验签的最大 JWT 字符串长度（8 KB，防超长恶意 Header 消耗 Base64/JSON 解析资源）。 */
     public static final int MAX_TOKEN_LENGTH = 8192;
 
-    private static final String HMAC_ALGORITHM = "HmacSHA256";
-    private static final String JWT_ALG_HS256 = "HS256";
-    private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
+    private static final String HMAC_ALGORITHM = "HmacSHA256";                                  // JCA HMAC 算法标识
+    private static final String JWT_ALG_HS256 = "HS256";                                        // JWT 标准 alg 声明值
+    private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();  // 无填充 Base64URL 编码器
+    private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();                   // Base64URL 解码器
 
-    private final byte[] secretBytes;
-    private final String expectedIssuer;
-    private final JsonMapper jsonMapper;
-    private final Clock clock;
+    private final byte[] secretBytes;       // HMAC-SHA256 签名密钥（防御性拷贝）
+    private final String expectedIssuer;    // 可选期望签发者（iss）
+    private final JsonMapper jsonMapper;    // Jackson 3 JSON 序列化器
+    private final Clock clock;              // UTC 时钟源
 
     /** 使用原始密钥字节（{@code >= 32} 字节）与默认配置创建编解码器。 */
     public Hs256JwtCodec(byte[] secretBytes) {
@@ -95,8 +95,11 @@ public final class Hs256JwtCodec {
      *
      * <p>{@link #toString()} 对 {@code token} 固定打码为 {@code [REDACTED]}，避免日志误打印明文令牌。
      */
-    public record IssuedToken(String token, AuthPrincipal principal, long ttlSeconds) {
-
+    public record IssuedToken(
+            String token,               // 紧凑格式 HS256 JWT 字符串
+            AuthPrincipal principal,    // 已回填 jti / iat / exp 的认证主体
+            long ttlSeconds             // 有效时长（秒）
+    ) {
         @Override
         public String toString() {
             return "IssuedToken[token=[REDACTED], principal=" + this.principal
@@ -109,6 +112,7 @@ public final class Hs256JwtCodec {
      *
      * @param principal 认证主体（非空）
      * @param ttl       有效期（须 {@code >= 1} 秒）
+     * @return 签发结果（含令牌串与回填后的认证主体）
      */
     public IssuedToken issue(AuthPrincipal principal, Duration ttl) {
         Objects.requireNonNull(principal, "principal must not be null");
@@ -117,56 +121,30 @@ public final class Hs256JwtCodec {
             throw new IllegalArgumentException("ttl must be at least 1 second: " + ttl);
         }
 
-        long ttlSeconds = ttl.toSeconds();
-        long issuedAtSeconds = this.clock.instant().getEpochSecond();
-        long expireAtSeconds;
-        Instant issuedAt;
-        Instant expireAt;
-        try {
-            expireAtSeconds = Math.addExact(issuedAtSeconds, ttlSeconds);
-            issuedAt = Instant.ofEpochSecond(issuedAtSeconds);
-            expireAt = Instant.ofEpochSecond(expireAtSeconds);
-        } catch (ArithmeticException | DateTimeException ex) {
-            throw new IllegalArgumentException("ttl exceeds supported Instant range: " + ttl, ex);
-        }
-        String tokenId = Ulid.next();
+        // 计算秒级对齐的签发/过期时间并生成全局唯一 jti
+        var window = resolveTokenWindow(ttl);
+        var tokenId = Ulid.next();
 
-        Map<String, Object> header = new LinkedHashMap<>(2);
-        header.put("alg", JWT_ALG_HS256);
-        header.put("typ", "JWT");
-
-        Map<String, Object> payload = new LinkedHashMap<>(8);
-        payload.put("sub", principal.subjectId());
-        payload.put("uname", principal.username());
-        payload.put("role", principal.role());
-        payload.put("src", principal.authSource());
-        payload.put("jti", tokenId);
-        payload.put("iat", issuedAtSeconds);
-        payload.put("exp", expireAtSeconds);
-        if (this.expectedIssuer != null) {
-            payload.put("iss", this.expectedIssuer);
-        }
-
-        String encodedHeader = URL_ENCODER.encodeToString(this.jsonMapper.writeValueAsBytes(header));
-        String encodedPayload = URL_ENCODER.encodeToString(this.jsonMapper.writeValueAsBytes(payload));
-        String signingInput = encodedHeader + "." + encodedPayload;
-        String encodedSignature = URL_ENCODER.encodeToString(hmacSha256(signingInput));
-        String token = signingInput + "." + encodedSignature;
-        if (token.length() > MAX_TOKEN_LENGTH) {
+        // 编码 Header/Payload 并计算 HS256 签名
+        var encodedHeader = encodeJsonSegment(buildHeaderClaims());
+        var encodedPayload = encodeJsonSegment(buildPayloadClaims(principal, tokenId, window));
+        var signingInput = encodedHeader + "." + encodedPayload;
+        var encodedSignature = URL_ENCODER.encodeToString(hmacSha256(signingInput));
+        var compactToken = signingInput + "." + encodedSignature;
+        if (compactToken.length() > MAX_TOKEN_LENGTH) {
             throw new IllegalArgumentException(
-                    "Issued JWT token exceeds maximum allowed length (" + MAX_TOKEN_LENGTH + "): " + token.length());
+                    "Issued JWT token exceeds maximum allowed length (" + MAX_TOKEN_LENGTH + "): " + compactToken.length());
         }
 
-        AuthPrincipal issuedPrincipal = new AuthPrincipal(
+        var issuedPrincipal = new AuthPrincipal(
                 principal.subjectId(),
                 principal.username(),
                 principal.role(),
                 principal.authSource(),
                 tokenId,
-                issuedAt,
-                expireAt
-        );
-        return new IssuedToken(token, issuedPrincipal, ttlSeconds);
+                window.issuedAt(),
+                window.expireAt());
+        return new IssuedToken(compactToken, issuedPrincipal, window.ttlSeconds());
     }
 
     /** 验签并解析 JWT（不做额外撤销检查）。 */
@@ -183,13 +161,87 @@ public final class Hs256JwtCodec {
      *   <li>已撤销令牌（{@code revokedChecker} 返回 {@code true}）：{@code code = "TOKEN_REVOKED"}；</li>
      *   <li>其他非法情形（缺失、超长、格式错误、非法编码、算法不匹配、签名篡改、签发者不匹配）：{@code code = "UNAUTHORIZED"}。</li>
      * </ul>
-     * <p><b>前端迁移提示</b>：若存量前端拦截器仅按 {@code status === 401 && code === 'UNAUTHORIZED'} 触发登出跳转，
-     * 迁移时请同步兼容 {@code TOKEN_EXPIRED} / {@code TOKEN_REVOKED}，或在业务认证门面层按需收敛。
      *
      * @param token          紧凑格式 JWT 字符串
      * @param revokedChecker 可选撤销判定回调（入参为 {@code jti}，返回 {@code true} 表示已撤销）
+     * @return 解析并通过校验的认证主体
      */
     public AuthPrincipal verify(String token, Predicate<String> revokedChecker) {
+        var segments = splitAndValidateSegments(token);
+        try {
+            // 1. 先校验算法头与 HMAC 签名，再信任任何 Payload 字段
+            verifyHeaderAlgorithm(segments.headerSegment());
+            verifySignature(segments);
+
+            // 2. 解析 Payload 并校验签发者与有效期
+            var payloadNode = decodeObjectNode(segments.payloadSegment(), "Invalid JWT payload");
+            validateIssuer(payloadNode);
+            var expireAt = extractAndValidateExpireAt(payloadNode);
+            var issuedAt = parseOptionalIssuedAt(payloadNode);
+
+            // 3. 提取核心主体声明并执行可选撤销校验
+            return extractPrincipalAndCheckRevocation(payloadNode, issuedAt, expireAt, revokedChecker);
+        } catch (SeedApiException ex) {
+            throw ex;
+        } catch (IllegalArgumentException | DateTimeException | JacksonException ex) {
+            throw SeedApiException.unauthorized("Invalid JWT token");
+        }
+    }
+
+    /** 判断当前有效会话是否进入滑动续期半程窗口（剩余有效期 {@code > 0} 且严格小于总 {@code ttl} 的一半）。 */
+    public boolean shouldRenew(AuthPrincipal principal, Duration ttl) {
+        if (principal == null || principal.expireAt() == null || ttl == null || ttl.isNegative() || ttl.toSeconds() < 1) {
+            return false;
+        }
+        long remainingSeconds = principal.expireAt().getEpochSecond() - this.clock.instant().getEpochSecond();
+        return remainingSeconds > 0 && remainingSeconds * 2 < ttl.toSeconds();
+    }
+
+    // ---------- 签发与验签内部步骤 ----------
+
+    private TokenWindow resolveTokenWindow(Duration ttl) {
+        long ttlSeconds = ttl.toSeconds();
+        long issuedAtSeconds = this.clock.instant().getEpochSecond();
+        try {
+            long expireAtSeconds = Math.addExact(issuedAtSeconds, ttlSeconds);
+            return new TokenWindow(
+                    ttlSeconds,
+                    issuedAtSeconds,
+                    expireAtSeconds,
+                    Instant.ofEpochSecond(issuedAtSeconds),
+                    Instant.ofEpochSecond(expireAtSeconds));
+        } catch (ArithmeticException | DateTimeException ex) {
+            throw new IllegalArgumentException("ttl exceeds supported Instant range: " + ttl, ex);
+        }
+    }
+
+    private Map<String, Object> buildHeaderClaims() {
+        Map<String, Object> header = new LinkedHashMap<>(2);
+        header.put("alg", JWT_ALG_HS256);
+        header.put("typ", "JWT");
+        return header;
+    }
+
+    private Map<String, Object> buildPayloadClaims(AuthPrincipal principal, String tokenId, TokenWindow window) {
+        Map<String, Object> payload = new LinkedHashMap<>(8);
+        payload.put("sub", principal.subjectId());
+        payload.put("uname", principal.username());
+        payload.put("role", principal.role());
+        payload.put("src", principal.authSource());
+        payload.put("jti", tokenId);
+        payload.put("iat", window.issuedAtSeconds());
+        payload.put("exp", window.expireAtSeconds());
+        if (this.expectedIssuer != null) {
+            payload.put("iss", this.expectedIssuer);
+        }
+        return payload;
+    }
+
+    private String encodeJsonSegment(Map<String, Object> claims) {
+        return URL_ENCODER.encodeToString(this.jsonMapper.writeValueAsBytes(claims));
+    }
+
+    private static RawJwtSegments splitAndValidateSegments(String token) {
         if (token == null || token.isBlank()) {
             throw SeedApiException.unauthorized("Missing or empty JWT token");
         }
@@ -203,94 +255,97 @@ public final class Hs256JwtCodec {
         if (parts[0].indexOf('=') >= 0 || parts[1].indexOf('=') >= 0 || parts[2].indexOf('=') >= 0) {
             throw SeedApiException.unauthorized("Malformed JWT Base64URL encoding");
         }
+        return new RawJwtSegments(parts[0], parts[1], parts[2]);
+    }
 
-        try {
-            JsonNode headerNode = this.jsonMapper.readTree(URL_DECODER.decode(parts[0]));
-            if (!headerNode.isObject()) {
-                throw SeedApiException.unauthorized("Invalid JWT header");
-            }
-            JsonNode algNode = headerNode.get("alg");
-            if (algNode == null || !algNode.isString() || !JWT_ALG_HS256.equals(algNode.asString())) {
-                throw SeedApiException.unauthorized("Unsupported JWT algorithm");
-            }
-
-            byte[] providedSignature = URL_DECODER.decode(parts[2]);
-            byte[] expectedSignature = hmacSha256(parts[0] + "." + parts[1]);
-            if (!MessageDigest.isEqual(expectedSignature, providedSignature)) {
-                throw SeedApiException.unauthorized("Invalid JWT signature");
-            }
-
-            JsonNode payloadNode = this.jsonMapper.readTree(URL_DECODER.decode(parts[1]));
-            if (!payloadNode.isObject()) {
-                throw SeedApiException.unauthorized("Invalid JWT payload");
-            }
-
-            if (this.expectedIssuer != null) {
-                JsonNode issNode = payloadNode.get("iss");
-                if (issNode == null || !issNode.isString() || !this.expectedIssuer.equals(issNode.asString())) {
-                    throw SeedApiException.unauthorized("Invalid JWT issuer");
-                }
-            }
-
-            JsonNode expNode = payloadNode.get("exp");
-            if (expNode == null || !expNode.isIntegralNumber() || !expNode.canConvertToLong()) {
-                throw SeedApiException.unauthorized("Missing or invalid JWT exp claim");
-            }
-            long expSeconds = expNode.asLong();
-            long nowSeconds = this.clock.instant().getEpochSecond();
-            if (expSeconds <= nowSeconds) {
-                throw SeedApiException.unauthorized("TOKEN_EXPIRED", "JWT token has expired");
-            }
-
-            Instant issuedAt = null;
-            JsonNode iatNode = payloadNode.get("iat");
-            if (iatNode != null && !iatNode.isNull()) {
-                if (!iatNode.isIntegralNumber() || !iatNode.canConvertToLong()) {
-                    throw SeedApiException.unauthorized("Invalid JWT iat claim");
-                }
-                issuedAt = Instant.ofEpochSecond(iatNode.asLong());
-            }
-
-            String sub = requireStringClaim(payloadNode, "sub");
-            String uname = requireStringClaim(payloadNode, "uname");
-            String role = requireStringClaim(payloadNode, "role");
-            String jti = requireStringClaim(payloadNode, "jti");
-
-            String src = AuthSources.LOCAL;
-            JsonNode srcNode = payloadNode.get("src");
-            if (srcNode != null && !srcNode.isNull()) {
-                if (!srcNode.isString()) {
-                    throw SeedApiException.unauthorized("Invalid JWT src claim");
-                }
-                src = srcNode.asString();
-            }
-
-            if (revokedChecker != null && revokedChecker.test(jti)) {
-                throw SeedApiException.unauthorized("TOKEN_REVOKED", "JWT token has been revoked");
-            }
-
-            return new AuthPrincipal(sub, uname, role, src, jti, issuedAt, Instant.ofEpochSecond(expSeconds));
-        } catch (SeedApiException ex) {
-            throw ex;
-        } catch (IllegalArgumentException | DateTimeException | JacksonException ex) {
-            throw SeedApiException.unauthorized("Invalid JWT token");
+    private void verifyHeaderAlgorithm(String headerSegment) {
+        var headerNode = decodeObjectNode(headerSegment, "Invalid JWT header");
+        var algNode = headerNode.get("alg");
+        if (algNode == null || !algNode.isString() || !JWT_ALG_HS256.equals(algNode.asString())) {
+            throw SeedApiException.unauthorized("Unsupported JWT algorithm");
         }
     }
 
-    /**
-     * 判断当前有效会话是否进入滑动续期半程窗口（剩余有效期 {@code > 0} 且严格小于总 {@code ttl} 的一半）。
-     */
-    public boolean shouldRenew(AuthPrincipal principal, Duration ttl) {
-        if (principal == null || principal.expireAt() == null || ttl == null || ttl.isNegative() || ttl.toSeconds() < 1) {
-            return false;
+    private void verifySignature(RawJwtSegments segments) {
+        byte[] providedSignature = URL_DECODER.decode(segments.signatureSegment());
+        byte[] expectedSignature = hmacSha256(segments.headerSegment() + "." + segments.payloadSegment());
+        if (!MessageDigest.isEqual(expectedSignature, providedSignature)) {
+            throw SeedApiException.unauthorized("Invalid JWT signature");
         }
-        long remainingSeconds = principal.expireAt().getEpochSecond() - this.clock.instant().getEpochSecond();
-        return remainingSeconds > 0 && remainingSeconds * 2 < ttl.toSeconds();
+    }
+
+    private JsonNode decodeObjectNode(String encodedSegment, String invalidMessage) {
+        var node = this.jsonMapper.readTree(URL_DECODER.decode(encodedSegment));
+        if (!node.isObject()) {
+            throw SeedApiException.unauthorized(invalidMessage);
+        }
+        return node;
+    }
+
+    private void validateIssuer(JsonNode payloadNode) {
+        if (this.expectedIssuer == null) {
+            return;
+        }
+        var issuerNode = payloadNode.get("iss");
+        if (issuerNode == null || !issuerNode.isString() || !this.expectedIssuer.equals(issuerNode.asString())) {
+            throw SeedApiException.unauthorized("Invalid JWT issuer");
+        }
+    }
+
+    private Instant extractAndValidateExpireAt(JsonNode payloadNode) {
+        var expNode = payloadNode.get("exp");
+        if (expNode == null || !expNode.isIntegralNumber() || !expNode.canConvertToLong()) {
+            throw SeedApiException.unauthorized("Missing or invalid JWT exp claim");
+        }
+        long expSeconds = expNode.asLong();
+        long nowSeconds = this.clock.instant().getEpochSecond();
+        if (expSeconds <= nowSeconds) {
+            throw SeedApiException.unauthorized("TOKEN_EXPIRED", "JWT token has expired");
+        }
+        return Instant.ofEpochSecond(expSeconds);
+    }
+
+    private static Instant parseOptionalIssuedAt(JsonNode payloadNode) {
+        var iatNode = payloadNode.get("iat");
+        if (iatNode == null || iatNode.isNull()) {
+            return null;
+        }
+        if (!iatNode.isIntegralNumber() || !iatNode.canConvertToLong()) {
+            throw SeedApiException.unauthorized("Invalid JWT iat claim");
+        }
+        return Instant.ofEpochSecond(iatNode.asLong());
+    }
+
+    private static AuthPrincipal extractPrincipalAndCheckRevocation(JsonNode payloadNode,
+                                                                    Instant issuedAt,
+                                                                    Instant expireAt,
+                                                                    Predicate<String> revokedChecker) {
+        var subjectId = requireStringClaim(payloadNode, "sub");
+        var username = requireStringClaim(payloadNode, "uname");
+        var role = requireStringClaim(payloadNode, "role");
+        var tokenId = requireStringClaim(payloadNode, "jti");
+        var authSource = resolveOptionalAuthSource(payloadNode);
+
+        if (revokedChecker != null && revokedChecker.test(tokenId)) {
+            throw SeedApiException.unauthorized("TOKEN_REVOKED", "JWT token has been revoked");
+        }
+        return new AuthPrincipal(subjectId, username, role, authSource, tokenId, issuedAt, expireAt);
+    }
+
+    private static String resolveOptionalAuthSource(JsonNode payloadNode) {
+        var srcNode = payloadNode.get("src");
+        if (srcNode == null || srcNode.isNull()) {
+            return AuthSources.LOCAL;
+        }
+        if (!srcNode.isString()) {
+            throw SeedApiException.unauthorized("Invalid JWT src claim");
+        }
+        return srcNode.asString();
     }
 
     private byte[] hmacSha256(String signingInput) {
         try {
-            Mac mac = Mac.getInstance(HMAC_ALGORITHM);
+            var mac = Mac.getInstance(HMAC_ALGORITHM);
             mac.init(new SecretKeySpec(this.secretBytes, HMAC_ALGORITHM));
             return mac.doFinal(signingInput.getBytes(StandardCharsets.US_ASCII));
         } catch (NoSuchAlgorithmException | InvalidKeyException ex) {
@@ -299,11 +354,11 @@ public final class Hs256JwtCodec {
     }
 
     private static String requireStringClaim(JsonNode payloadNode, String claimName) {
-        JsonNode node = payloadNode.get(claimName);
-        if (node == null || !node.isString() || node.asString().isBlank()) {
+        var claimNode = payloadNode.get(claimName);
+        if (claimNode == null || !claimNode.isString() || claimNode.asString().isBlank()) {
             throw SeedApiException.unauthorized("Missing or invalid JWT claim: " + claimName);
         }
-        return node.asString();
+        return claimNode.asString();
     }
 
     private static byte[] extractSecretBytes(SecretValue secret) {
@@ -311,5 +366,21 @@ public final class Hs256JwtCodec {
             throw new IllegalArgumentException("JWT secret must not be empty");
         }
         return secret.expose().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private record TokenWindow(
+            long ttlSeconds,         // 有效时长（秒）
+            long issuedAtSeconds,    // 签发 Epoch 秒
+            long expireAtSeconds,    // 过期 Epoch 秒
+            Instant issuedAt,        // 签发时间
+            Instant expireAt         // 过期时间
+    ) {
+    }
+
+    private record RawJwtSegments(
+            String headerSegment,       // Base64URL 编码的 Header 段
+            String payloadSegment,      // Base64URL 编码的 Payload 段
+            String signatureSegment     // Base64URL 编码的 Signature 段
+    ) {
     }
 }

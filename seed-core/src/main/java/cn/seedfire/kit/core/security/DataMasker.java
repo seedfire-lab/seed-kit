@@ -11,7 +11,8 @@ import cn.seedfire.kit.core.net.IpAddresses;
  */
 public final class DataMasker {
 
-    private static final String MASK = "****";
+    private static final String MASK = "****";           // 默认 4 星脱敏掩码
+    private static final String SHORT_MASK = "***";      // 邮箱与 IPv4 末段 3 星掩码
 
     private DataMasker() {
     }
@@ -25,22 +26,24 @@ public final class DataMasker {
         if (phone == null || phone.isBlank()) {
             return phone;
         }
-        String s = phone.strip();
-        String countryPrefix = "";
-        String body = s;
-        if (s.startsWith("+86")) {
-            int idx = 3;
-            if (idx < s.length() && (s.charAt(idx) == ' ' || s.charAt(idx) == '-')) {
-                idx++;
+        var normalizedPhone = phone.strip();
+        var countryPrefix = "";
+        var phoneBody = normalizedPhone;
+        if (normalizedPhone.startsWith("+86")) {
+            int bodyStartIndex = 3;
+            if (bodyStartIndex < normalizedPhone.length()
+                    && (normalizedPhone.charAt(bodyStartIndex) == ' ' || normalizedPhone.charAt(bodyStartIndex) == '-')) {
+                bodyStartIndex++;
             }
-            countryPrefix = s.substring(0, idx);
-            body = s.substring(idx);
+            countryPrefix = normalizedPhone.substring(0, bodyStartIndex);
+            phoneBody = normalizedPhone.substring(bodyStartIndex);
         }
+
         String maskedBody;
-        if (body.length() >= 11) {
-            maskedBody = body.substring(0, 3) + MASK + body.substring(body.length() - 4);
-        } else if (body.length() >= 7) {
-            maskedBody = body.substring(0, 2) + MASK + body.substring(body.length() - 2);
+        if (phoneBody.length() >= 11) {
+            maskedBody = phoneBody.substring(0, 3) + MASK + phoneBody.substring(phoneBody.length() - 4);
+        } else if (phoneBody.length() >= 7) {
+            maskedBody = phoneBody.substring(0, 2) + MASK + phoneBody.substring(phoneBody.length() - 2);
         } else {
             maskedBody = MASK;
         }
@@ -55,13 +58,13 @@ public final class DataMasker {
         if (email == null || email.isBlank()) {
             return email;
         }
-        String s = email.strip();
-        int at = s.indexOf('@');
-        if (at <= 0 || at == s.length() - 1 || at != s.lastIndexOf('@')) {
-            return maskGeneric(s);
+        var normalizedEmail = email.strip();
+        int atIndex = normalizedEmail.indexOf('@');
+        if (atIndex <= 0 || atIndex == normalizedEmail.length() - 1 || atIndex != normalizedEmail.lastIndexOf('@')) {
+            return maskGeneric(normalizedEmail);
         }
-        int firstCharLen = Character.charCount(s.codePointAt(0));
-        return s.substring(0, firstCharLen) + "***" + s.substring(at);
+        int firstCharLength = Character.charCount(normalizedEmail.codePointAt(0));
+        return normalizedEmail.substring(0, firstCharLength) + SHORT_MASK + normalizedEmail.substring(atIndex);
     }
 
     /**
@@ -76,29 +79,20 @@ public final class DataMasker {
         if (accessKey == null || accessKey.isBlank()) {
             return accessKey;
         }
-        String s = accessKey.strip();
-        String matchedPrefix = null;
-        if (knownPrefixes != null) {
-            for (String prefix : knownPrefixes) {
-                if (prefix != null && !prefix.isEmpty() && s.startsWith(prefix)) {
-                    if (matchedPrefix == null || prefix.length() > matchedPrefix.length()) {
-                        matchedPrefix = prefix;
-                    }
-                }
-            }
-        }
+        var normalizedKey = accessKey.strip();
+        var matchedPrefix = findLongestMatchingPrefix(normalizedKey, knownPrefixes);
         if (matchedPrefix != null) {
-            String remainder = s.substring(matchedPrefix.length());
+            var remainder = normalizedKey.substring(matchedPrefix.length());
             if (remainder.length() > 4) {
                 return matchedPrefix + MASK + remainder.substring(remainder.length() - 4);
             }
             return matchedPrefix + MASK;
         }
-        if (s.length() > 8) {
-            return s.substring(0, 4) + MASK + s.substring(s.length() - 4);
+        if (normalizedKey.length() > 8) {
+            return normalizedKey.substring(0, 4) + MASK + normalizedKey.substring(normalizedKey.length() - 4);
         }
-        if (s.length() > 4) {
-            return s.substring(0, 2) + MASK;
+        if (normalizedKey.length() > 4) {
+            return normalizedKey.substring(0, 2) + MASK;
         }
         return MASK;
     }
@@ -111,11 +105,11 @@ public final class DataMasker {
         if (value == null || value.isBlank()) {
             return value;
         }
-        String s = value.strip();
-        if (visiblePrefixLength <= 0 || s.length() <= visiblePrefixLength) {
+        var normalizedValue = value.strip();
+        if (visiblePrefixLength <= 0 || normalizedValue.length() <= visiblePrefixLength) {
             return MASK;
         }
-        return s.substring(0, visiblePrefixLength) + MASK;
+        return normalizedValue.substring(0, visiblePrefixLength) + MASK;
     }
 
     /**
@@ -127,25 +121,15 @@ public final class DataMasker {
         if (ip == null || ip.isBlank()) {
             return ip;
         }
-        String s = ip.strip();
-        if (!IpAddresses.isValidLiteral(s)) {
-            return maskGeneric(s);
+        var normalizedIp = ip.strip();
+        if (!IpAddresses.isValidLiteral(normalizedIp)) {
+            return maskGeneric(normalizedIp);
         }
-        if (s.indexOf(':') < 0) {
-            int lastDot = s.lastIndexOf('.');
-            if (lastDot > 0) {
-                return s.substring(0, lastDot + 1) + "***";
-            }
-            return maskGeneric(s);
+        if (normalizedIp.indexOf(':') < 0) {
+            int lastDot = normalizedIp.lastIndexOf('.');
+            return lastDot > 0 ? normalizedIp.substring(0, lastDot + 1) + SHORT_MASK : maskGeneric(normalizedIp);
         }
-        String[] parts = s.split(":", -1);
-        if (parts.length >= 2 && !parts[0].isEmpty() && !parts[1].isEmpty()) {
-            return parts[0] + ":" + parts[1] + ":" + MASK;
-        }
-        if (parts.length >= 2 && !parts[0].isEmpty()) {
-            return parts[0] + "::" + MASK;
-        }
-        return "::" + MASK;
+        return maskIpv6(normalizedIp);
     }
 
     /** 身份证号脱敏：长度 {@code >= 11}（至少遮蔽 4 位）时保留前 3 后 4，否则退化为 {@link #maskGeneric(String)}。 */
@@ -153,11 +137,11 @@ public final class DataMasker {
         if (idCard == null || idCard.isBlank()) {
             return idCard;
         }
-        String s = idCard.strip();
-        if (s.length() >= 11) {
-            return s.substring(0, 3) + MASK + s.substring(s.length() - 4);
+        var normalizedIdCard = idCard.strip();
+        if (normalizedIdCard.length() >= 11) {
+            return normalizedIdCard.substring(0, 3) + MASK + normalizedIdCard.substring(normalizedIdCard.length() - 4);
         }
-        return maskGeneric(s);
+        return maskGeneric(normalizedIdCard);
     }
 
     /** 银行卡号脱敏：长度 {@code >= 12}（至少遮蔽 4 位）时保留前 4 后 4，否则退化为 {@link #maskGeneric(String)}。 */
@@ -165,28 +149,26 @@ public final class DataMasker {
         if (cardNo == null || cardNo.isBlank()) {
             return cardNo;
         }
-        String s = cardNo.strip();
-        if (s.length() >= 12) {
-            return s.substring(0, 4) + MASK + s.substring(s.length() - 4);
+        var normalizedCardNo = cardNo.strip();
+        if (normalizedCardNo.length() >= 12) {
+            return normalizedCardNo.substring(0, 4) + MASK + normalizedCardNo.substring(normalizedCardNo.length() - 4);
         }
-        return maskGeneric(s);
+        return maskGeneric(normalizedCardNo);
     }
 
-    /**
-     * 姓名脱敏（按 Unicode 码点切分，防生僻字代理对截断）：1 字返回 {@code *}，2 字返回 {@code 张*}，3 字及以上保留首尾（如 {@code 张*三}）。
-     */
+    /** 姓名脱敏（按 Unicode 码点切分，防生僻字代理对截断）：1 字返回 {@code *}，2 字返回 {@code 张*}，3 字及以上保留首尾（如 {@code 张*三}）。 */
     public static String maskName(String name) {
         if (name == null || name.isBlank()) {
             return name;
         }
-        int[] cps = name.strip().codePoints().toArray();
-        if (cps.length == 1) {
+        int[] codePoints = name.strip().codePoints().toArray();
+        if (codePoints.length == 1) {
             return "*";
         }
-        if (cps.length == 2) {
-            return new String(cps, 0, 1) + "*";
+        if (codePoints.length == 2) {
+            return new String(codePoints, 0, 1) + "*";
         }
-        return new String(cps, 0, 1) + "*" + new String(cps, cps.length - 1, 1);
+        return new String(codePoints, 0, 1) + "*" + new String(codePoints, codePoints.length - 1, 1);
     }
 
     /** 通用脱敏（按 Unicode 码点切分）：长度 {@code <= 2} 返回 {@code ****}，{@code 3~6} 保留首字符 + {@code ****}，更长保留前 2 后 2。 */
@@ -194,13 +176,39 @@ public final class DataMasker {
         if (value == null || value.isBlank()) {
             return value;
         }
-        int[] cps = value.strip().codePoints().toArray();
-        if (cps.length <= 2) {
+        int[] codePoints = value.strip().codePoints().toArray();
+        if (codePoints.length <= 2) {
             return MASK;
         }
-        if (cps.length <= 6) {
-            return new String(cps, 0, 1) + MASK;
+        if (codePoints.length <= 6) {
+            return new String(codePoints, 0, 1) + MASK;
         }
-        return new String(cps, 0, 2) + MASK + new String(cps, cps.length - 2, 2);
+        return new String(codePoints, 0, 2) + MASK + new String(codePoints, codePoints.length - 2, 2);
+    }
+
+    private static String findLongestMatchingPrefix(String value, String[] knownPrefixes) {
+        if (knownPrefixes == null) {
+            return null;
+        }
+        String matchedPrefix = null;
+        for (String prefix : knownPrefixes) {
+            if (prefix != null && !prefix.isEmpty() && value.startsWith(prefix)) {
+                if (matchedPrefix == null || prefix.length() > matchedPrefix.length()) {
+                    matchedPrefix = prefix;
+                }
+            }
+        }
+        return matchedPrefix;
+    }
+
+    private static String maskIpv6(String normalizedIp) {
+        String[] segments = normalizedIp.split(":", -1);
+        if (segments.length >= 2 && !segments[0].isEmpty() && !segments[1].isEmpty()) {
+            return segments[0] + ":" + segments[1] + ":" + MASK;
+        }
+        if (segments.length >= 2 && !segments[0].isEmpty()) {
+            return segments[0] + "::" + MASK;
+        }
+        return "::" + MASK;
     }
 }

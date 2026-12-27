@@ -9,17 +9,12 @@ import java.util.regex.Pattern;
  * WebFlux 网关（{@code SeedGate}）以及原生宿主机哨兵（{@code seedops-host-agent}）共享同一协议头定义。
  *
  * <p>所有请求头名称均严格校验符合 RFC 7230 HTTP Header Token 字符集，防止 CR/LF 或空白引发 Header 注入。
- *
- * @param appKeyHeader    应用标识头名称（默认 {@value #DEFAULT_APP_KEY_HEADER}）
- * @param timestampHeader Unix Epoch 秒时间戳头名称（默认 {@value #DEFAULT_TIMESTAMP_HEADER}）
- * @param nonceHeader     防重放随机数头名称（默认 {@value #DEFAULT_NONCE_HEADER}）
- * @param signatureHeader HMAC-SHA256 签名头名称（默认 {@value #DEFAULT_SIGNATURE_HEADER}）
  */
 public record SeedSignatureHeaders(
-        String appKeyHeader,
-        String timestampHeader,
-        String nonceHeader,
-        String signatureHeader
+        String appKeyHeader,       // 应用标识头名称（默认 X-Seed-App-Key）
+        String timestampHeader,    // Unix Epoch 秒时间戳头名称（默认 X-Seed-Timestamp）
+        String nonceHeader,        // 防重放随机数头名称（默认 X-Seed-Nonce）
+        String signatureHeader     // HMAC-SHA256 签名头名称（默认 X-Seed-Signature）
 ) {
 
     /** 默认应用标识头。 */

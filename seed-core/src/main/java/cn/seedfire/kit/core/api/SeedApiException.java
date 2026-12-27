@@ -17,9 +17,9 @@ public class SeedApiException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
-    private final int httpStatus;
-    private final String errorCode;
-    private final transient Object detail;
+    private final int httpStatus;             // HTTP 错误状态码（400~599）
+    private final String errorCode;           // 语义化业务错误码
+    private final transient Object detail;    // 可选轻量错误明细（须可 JSON 序列化）
 
     public SeedApiException(int httpStatus, String errorCode, String message) {
         this(httpStatus, errorCode, message, null, null);
@@ -29,17 +29,27 @@ public class SeedApiException extends RuntimeException {
         this(httpStatus, errorCode, message, detail, null);
     }
 
+    /**
+     * 构造业务 API 异常。
+     *
+     * @param httpStatus HTTP 状态码（须位于 400~599）
+     * @param errorCode  语义化错误码（空白时回退为 {@link CommonErrorCodes#INTERNAL_ERROR}）
+     * @param message    对调用方安全可见的错误提示文案
+     * @param detail     可选轻量错误明细（可为 {@code null}；5xx 响应默认不外泄）
+     * @param cause      可选根因异常
+     * @throws IllegalArgumentException {@code httpStatus} 不在 400~599 闭区间时抛出
+     */
     public SeedApiException(int httpStatus, String errorCode, String message, Object detail, Throwable cause) {
         super(message, cause);
         if (httpStatus < 400 || httpStatus > 599) {
             throw new IllegalArgumentException("httpStatus must be between 400 and 599: " + httpStatus);
         }
         this.httpStatus = httpStatus;
-        this.errorCode = (errorCode == null || errorCode.isBlank())
-                ? CommonErrorCodes.INTERNAL_ERROR
-                : errorCode.strip();
+        this.errorCode = fallbackErrorCode(errorCode, CommonErrorCodes.INTERNAL_ERROR);
         this.detail = detail;
     }
+
+    // ---------- 属性访问 ----------
 
     /** 返回对应的 HTTP 状态码（400~599）。 */
     public int httpStatus() {
@@ -60,6 +70,8 @@ public class SeedApiException extends RuntimeException {
     public boolean isServerError() {
         return this.httpStatus >= 500;
     }
+
+    // ---------- 静态工厂方法 ----------
 
     /** 构造指定 HTTP 状态码与语义错误码的业务异常。 */
     public static SeedApiException of(int httpStatus, String errorCode, String message) {

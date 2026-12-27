@@ -28,9 +28,10 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
     /** 默认最大可缓存请求体字节数（10 MB）。 */
     public static final int DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 
-    private static final int READ_BUFFER_SIZE = 4096;
+    private static final int READ_BUFFER_SIZE = 4096;          // 流式读取块大小
+    private static final int MAX_INITIAL_CAPACITY = 65_536;    // ByteArrayOutputStream 预分配容量上限
 
-    private final byte[] cachedBody;
+    private final byte[] cachedBody;    // 已缓存的原始请求体字节数组
 
     /** 使用默认上限（{@value #DEFAULT_MAX_BODY_BYTES} 字节）读取并缓存请求体。 */
     public CachedBodyHttpServletRequest(HttpServletRequest request) throws IOException {
@@ -73,7 +74,7 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
 
     @Override
     public BufferedReader getReader() throws IOException {
-        String encoding = getCharacterEncoding();
+        var encoding = getCharacterEncoding();
         if (encoding == null || encoding.isBlank()) {
             return new BufferedReader(new InputStreamReader(getInputStream(), StandardCharsets.UTF_8));
         }
@@ -84,19 +85,19 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
         if (inputStream == null) {
             return new byte[0];
         }
-        int initialCapacity = (declaredLength > 0 && declaredLength <= 65536) ? (int) declaredLength : 256;
-        ByteArrayOutputStream out = new ByteArrayOutputStream(initialCapacity);
-        byte[] buffer = new byte[READ_BUFFER_SIZE];
+        int initialCapacity = (declaredLength > 0 && declaredLength <= MAX_INITIAL_CAPACITY) ? (int) declaredLength : 256;
+        var bufferStream = new ByteArrayOutputStream(initialCapacity);
+        byte[] chunkBuffer = new byte[READ_BUFFER_SIZE];
         long totalRead = 0L;
-        int n;
-        while ((n = inputStream.read(buffer)) != -1) {
-            totalRead += n;
+        int bytesRead;
+        while ((bytesRead = inputStream.read(chunkBuffer)) != -1) {
+            totalRead += bytesRead;
             if (totalRead > maxBodyBytes) {
                 throw new PayloadTooLargeException(maxBodyBytes);
             }
-            out.write(buffer, 0, n);
+            bufferStream.write(chunkBuffer, 0, bytesRead);
         }
-        return out.toByteArray();
+        return bufferStream.toByteArray();
     }
 
     /** 请求体超过允许缓存上限时抛出的运行时异常。 */
@@ -104,7 +105,7 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
 
         private static final long serialVersionUID = 1L;
 
-        private final int maxBodyBytes;
+        private final int maxBodyBytes;    // 触发拒绝的最大允许字节数
 
         public PayloadTooLargeException(int maxBodyBytes) {
             super("Request payload exceeds maximum allowed size of " + maxBodyBytes + " bytes");
@@ -119,7 +120,7 @@ public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
 
     private static final class CachedBodyServletInputStream extends ServletInputStream {
 
-        private final ByteArrayInputStream delegate;
+        private final ByteArrayInputStream delegate;    // 内存字节流委托
 
         private CachedBodyServletInputStream(byte[] cachedBody) {
             this.delegate = new ByteArrayInputStream(cachedBody);

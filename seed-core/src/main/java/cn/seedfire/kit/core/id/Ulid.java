@@ -28,13 +28,10 @@ public final class Ulid {
     /** 最大支持时间戳（48-bit 无符号整数上限：{@code 2^48 - 1}）。 */
     public static final long MAX_TIMESTAMP = (1L << 48) - 1L;
 
-    private static final int RANDOM_POOL_SIZE = 16;
-
-    private static final char[] ENCODING = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
-
-    private static final byte[] DECODING = new byte[128];
-
-    private static final SecureRandom[] RANDOM_POOL = new SecureRandom[RANDOM_POOL_SIZE];
+    private static final int RANDOM_POOL_SIZE = 16;                                            // 分片 SecureRandom 池大小
+    private static final char[] ENCODING = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();   // Crockford Base32 字符表
+    private static final byte[] DECODING = new byte[128];                                      // ASCII → Base32 逆向解码表
+    private static final SecureRandom[] RANDOM_POOL = new SecureRandom[RANDOM_POOL_SIZE];      // 并发低竞争随机源池
 
     static {
         Arrays.fill(DECODING, (byte) -1);

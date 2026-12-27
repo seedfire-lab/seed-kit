@@ -8,8 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "seed.web.response")
 public class SeedWebResponseProperties {
 
-    /** 是否自动为控制器返回的 {@code ApiResponse} 补齐缺失的 {@code traceId} 与 {@code timestamp}。 */
-    private boolean enrichEnabled = true;
+    private boolean enrichEnabled = true;    // 是否自动为 ApiResponse 补齐缺失的 traceId 与 timestamp
 
     public boolean isEnrichEnabled() {
         return this.enrichEnabled;

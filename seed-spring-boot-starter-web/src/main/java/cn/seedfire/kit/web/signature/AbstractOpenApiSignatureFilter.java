@@ -62,14 +62,14 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
     public static final int DEFAULT_FILTER_ORDER = Ordered.HIGHEST_PRECEDENCE + 20;
 
     private static final Logger log = LoggerFactory.getLogger(AbstractOpenApiSignatureFilter.class);
-    private static final String DEFAULT_INTERNAL_ERROR_MESSAGE = "Internal server error";
+    private static final String DEFAULT_INTERNAL_ERROR_MESSAGE = "Internal server error";    // 500 兜底对外文案
 
-    private final SeedSignatureHeaders headers;
-    private final Duration maxClockSkew;
-    private final int maxBodyBytes;
-    private final List<String> pathPrefixes;
-    private final JsonMapper jsonMapper;
-    private final Clock clock;
+    private final SeedSignatureHeaders headers;    // 签名协议头名称契约
+    private final Duration maxClockSkew;           // 允许的最大时钟偏移窗口
+    private final int maxBodyBytes;                // 有界请求体缓存上限（字节）
+    private final List<String> pathPrefixes;       // 可选二次兜底拦截路径段前缀列表
+    private final JsonMapper jsonMapper;           // Filter 层错误响应序列化器
+    private final Clock clock;                     // UTC 时钟源
 
     /** 使用默认协议头、±300s 时钟偏移、10 MB Body 上限与默认 Jackson 3 / UTC 时钟构造基类。 */
     protected AbstractOpenApiSignatureFilter() {
@@ -101,7 +101,8 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         this.headers = headers == null ? SeedSignatureHeaders.DEFAULTS : headers;
         this.maxClockSkew = maxClockSkew == null ? SignatureValidator.DEFAULT_MAX_CLOCK_SKEW : maxClockSkew;
         if (this.maxClockSkew.isNegative() || this.maxClockSkew.getNano() != 0) {
-            throw new IllegalArgumentException("maxClockSkew must be a non-negative whole number of seconds: " + this.maxClockSkew);
+            throw new IllegalArgumentException(
+                    "maxClockSkew must be a non-negative whole number of seconds: " + this.maxClockSkew);
         }
         if (maxBodyBytes < 0) {
             throw new IllegalArgumentException("maxBodyBytes must not be negative: " + maxBodyBytes);
@@ -115,13 +116,13 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
     /**
      * 应用凭证查找结果：包含用于验签的密钥、Nonce 防重放隔离域及业务认证主体。
      *
-     * @param secretKey  已解密的应用私钥（包装为 {@link SecretValue} 防日志泄漏）
-     * @param nonceScope Nonce 隔离命名空间（通常为 {@code appKey} 或 {@code appId}，非空白）
-     * @param principal  认证通过后传给 {@link #onAuthenticated(HttpServletRequest, Object)} 的业务主体
-     * @param <P>        主体类型
+     * @param <P> 主体类型
      */
-    public record VerifiedCredential<P>(SecretValue secretKey, String nonceScope, P principal) {
-
+    public record VerifiedCredential<P>(
+            SecretValue secretKey,    // 已解密的应用私钥（包装为 SecretValue 防日志泄漏）
+            String nonceScope,        // Nonce 隔离命名空间（通常为 appKey 或 appId，非空白）
+            P principal               // 认证通过后传给 onAuthenticated 的业务主体
+    ) {
         public VerifiedCredential {
             if (secretKey == null || secretKey.isEmpty()) {
                 throw new IllegalArgumentException("secretKey must not be empty");
@@ -133,6 +134,8 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
             Objects.requireNonNull(principal, "principal must not be null");
         }
     }
+
+    // ---------- 子类扩展钩子 ----------
 
     /**
      * 根据 {@code appKey} 查找并解密应用凭证；返回 {@link Optional#empty()} 时基类返回 401，
@@ -155,27 +158,27 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
      * <p>若部署环境存在反向代理前缀重写，子类可覆写本方法以与客户端签名路径对齐。
      */
     protected String resolveRawPath(HttpServletRequest request) {
-        String uri = request.getRequestURI();
+        var uri = request.getRequestURI();
         return (uri == null || uri.isEmpty()) ? "/" : uri;
     }
 
-    /**
-     * 解析参与签名的请求体 SHA-256 摘要（默认强制对有界缓存后的全量请求体计算 SHA-256，拒绝客户端单方面跳过 Body 验签）。
-     */
+    /** 解析参与签名的请求体 SHA-256 摘要（默认强制对有界缓存后的全量请求体计算 SHA-256，拒绝客户端单方面跳过 Body 验签）。 */
     protected String resolveBodySha256(CachedBodyHttpServletRequest request) {
         return CanonicalRequestSigner.INSTANCE.sha256Hex(request.rawCachedBody());
     }
+
+    // ---------- Filter 主干流程 ----------
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         if (this.pathPrefixes.isEmpty()) {
             return false;
         }
-        String rawUri = request.getRequestURI();
+        var rawUri = request.getRequestURI();
         if (containsEncodedTraversalOrSeparator(rawUri)) {
             return false;
         }
-        String normalizedPath = normalizeContainerPath(rawUri);
+        var normalizedPath = normalizeContainerPath(rawUri);
         if (normalizedPath == null) {
             return true;
         }
@@ -191,88 +194,118 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String appKey = request.getHeader(this.headers.appKeyHeader());
-        String timestamp = request.getHeader(this.headers.timestampHeader());
-        String nonce = request.getHeader(this.headers.nonceHeader());
-        String signature = request.getHeader(this.headers.signatureHeader());
+        // 1. 提取并校验必需签名请求头、时间窗口与 Nonce 格式
+        var headerInput = extractAndValidateHeaders(request, response);
+        if (headerInput == null) {
+            return;
+        }
+
+        // 2. 加载凭证、执行 HMAC 验签、原子登记 Nonce 并触发认证回调
+        var wrappedRequest = authenticateAndWrapRequest(request, response, headerInput);
+        if (wrappedRequest == null) {
+            return;
+        }
+
+        // 3. 放行下游链路（携带可重复读取的缓存请求体）
+        filterChain.doFilter(wrappedRequest, response);
+    }
+
+    // ---------- 内部校验、验签与错误渲染 ----------
+
+    private SignatureHeadersInput extractAndValidateHeaders(HttpServletRequest request,
+                                                            HttpServletResponse response) throws IOException {
+        var appKey = request.getHeader(this.headers.appKeyHeader());
+        var timestamp = request.getHeader(this.headers.timestampHeader());
+        var nonce = request.getHeader(this.headers.nonceHeader());
+        var signature = request.getHeader(this.headers.signatureHeader());
 
         if (isBlank(appKey) || isBlank(timestamp) || isBlank(nonce) || isBlank(signature)) {
             writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Missing required signature headers", null);
-            return;
+            return null;
         }
 
-        String cleanTimestamp = timestamp.strip();
+        var cleanTimestamp = timestamp.strip();
         if (!SignatureValidator.isValidTimestamp(cleanTimestamp, this.clock, this.maxClockSkew)) {
             writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Invalid or expired signature timestamp", null);
-            return;
+            return null;
         }
 
-        String cleanNonce = nonce.strip();
+        var cleanNonce = nonce.strip();
         if (!SignatureValidator.isValidNonce(cleanNonce)) {
             writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Invalid signature nonce format", null);
-            return;
+            return null;
         }
 
-        CachedBodyHttpServletRequest wrappedRequest;
+        return new SignatureHeadersInput(appKey.strip(), cleanTimestamp, cleanNonce, signature);
+    }
+
+    private CachedBodyHttpServletRequest authenticateAndWrapRequest(HttpServletRequest request,
+                                                                    HttpServletResponse response,
+                                                                    SignatureHeadersInput headerInput) throws IOException {
         try {
-            Optional<VerifiedCredential<P>> credentialOpt = resolveCredential(appKey.strip());
+            Optional<VerifiedCredential<P>> credentialOpt = resolveCredential(headerInput.appKey());
             if (credentialOpt == null || credentialOpt.isEmpty()) {
                 writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Invalid app key", null);
-                return;
+                return null;
             }
-            VerifiedCredential<P> credential = credentialOpt.get();
+            var credential = credentialOpt.get();
 
-            wrappedRequest = new CachedBodyHttpServletRequest(request, this.maxBodyBytes);
-            String bodySha256 = resolveBodySha256(wrappedRequest);
-            String canonicalRequest = CanonicalRequestSigner.INSTANCE.canonicalRequest(
+            var wrappedRequest = new CachedBodyHttpServletRequest(request, this.maxBodyBytes);
+            var bodySha256 = resolveBodySha256(wrappedRequest);
+            var canonicalRequest = CanonicalRequestSigner.INSTANCE.canonicalRequest(
                     wrappedRequest.getMethod(),
                     resolveRawPath(wrappedRequest),
                     wrappedRequest.getQueryString(),
-                    cleanTimestamp,
-                    cleanNonce,
+                    headerInput.timestamp(),
+                    headerInput.nonce(),
                     bodySha256);
 
-            if (!CanonicalRequestSigner.INSTANCE.verify(credential.secretKey(), canonicalRequest, signature)) {
+            if (!CanonicalRequestSigner.INSTANCE.verify(credential.secretKey(), canonicalRequest, headerInput.signature())) {
                 writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Invalid request signature", null);
-                return;
+                return null;
             }
 
-            if (!tryAcquireNonce(credential.nonceScope(), cleanNonce)) {
+            if (!tryAcquireNonce(credential.nonceScope(), headerInput.nonce())) {
                 writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Duplicate request nonce", null);
-                return;
+                return null;
             }
 
             onAuthenticated(wrappedRequest, credential.principal());
+            return wrappedRequest;
         } catch (CachedBodyHttpServletRequest.PayloadTooLargeException ex) {
             writeError(request, response, 413, CommonErrorCodes.PAYLOAD_TOO_LARGE,
                     "Request payload exceeds maximum allowed size", null);
-            return;
+            return null;
         } catch (CryptoException ex) {
             writeError(request, response, 401, CommonErrorCodes.UNAUTHORIZED, "Malformed request encoding", null);
-            return;
+            return null;
         } catch (SeedApiException ex) {
-            String traceId = resolveTraceId(request);
-            if (ex.isServerError()) {
-                log.error("[OPEN_API_AUTH_ERR] traceId={} status={} code={} message={}",
-                        traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage(), ex);
-            } else {
-                log.warn("[OPEN_API_AUTH_WARN] traceId={} status={} code={} message={}",
-                        traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage());
-            }
-            String message = isBlank(ex.getMessage())
-                    ? (ex.isServerError() ? DEFAULT_INTERNAL_ERROR_MESSAGE : ex.errorCode())
-                    : ex.getMessage();
-            Object detail = ex.isServerError() ? null : ex.detail();
-            writeError(request, response, ex.httpStatus(), ex.errorCode(), message, detail);
-            return;
+            handleSeedApiException(request, response, ex);
+            return null;
         } catch (RuntimeException ex) {
-            String traceId = resolveTraceId(request);
+            var traceId = resolveTraceId(request);
             log.error("[OPEN_API_AUTH_UNEXPECTED] traceId={} path={}", traceId, request.getRequestURI(), ex);
             writeError(request, response, 500, CommonErrorCodes.INTERNAL_ERROR, DEFAULT_INTERNAL_ERROR_MESSAGE, null);
-            return;
+            return null;
         }
+    }
 
-        filterChain.doFilter(wrappedRequest, response);
+    private void handleSeedApiException(HttpServletRequest request,
+                                        HttpServletResponse response,
+                                        SeedApiException ex) throws IOException {
+        var traceId = resolveTraceId(request);
+        if (ex.isServerError()) {
+            log.error("[OPEN_API_AUTH_ERR] traceId={} status={} code={} message={}",
+                    traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage(), ex);
+        } else {
+            log.warn("[OPEN_API_AUTH_WARN] traceId={} status={} code={} message={}",
+                    traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage());
+        }
+        var message = isBlank(ex.getMessage())
+                ? (ex.isServerError() ? DEFAULT_INTERNAL_ERROR_MESSAGE : ex.errorCode())
+                : ex.getMessage();
+        Object detail = ex.isServerError() ? null : ex.detail();
+        writeError(request, response, ex.httpStatus(), ex.errorCode(), message, detail);
     }
 
     private void writeError(HttpServletRequest request,
@@ -281,7 +314,7 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
                             String errorCode,
                             String message,
                             Object detail) throws IOException {
-        String traceId = resolveTraceId(request);
+        var traceId = resolveTraceId(request);
         response.setStatus(httpStatus);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
@@ -291,13 +324,13 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
     }
 
     private static String resolveTraceId(HttpServletRequest request) {
-        String fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
+        var fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
         if (fromMdc != null) {
             return fromMdc;
         }
         if (request != null) {
-            Object attr = request.getAttribute(TraceIds.MDC_TRACE_ID);
-            if (attr instanceof String attrValue) {
+            Object traceAttr = request.getAttribute(TraceIds.MDC_TRACE_ID);
+            if (traceAttr instanceof String attrValue) {
                 return TraceIds.sanitizeOrNull(attrValue);
             }
         }
@@ -312,35 +345,35 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         if (prefixes == null || prefixes.isEmpty()) {
             return Collections.emptyList();
         }
-        List<String> normalized = new ArrayList<>(prefixes.size());
-        for (String raw : prefixes) {
-            if (raw == null || raw.isBlank()) {
+        List<String> normalizedList = new ArrayList<>(prefixes.size());
+        for (String rawPrefix : prefixes) {
+            if (rawPrefix == null || rawPrefix.isBlank()) {
                 throw new IllegalArgumentException("pathPrefixes must not contain null or blank entries");
             }
-            String p = raw.strip();
-            for (int i = 0; i < p.length(); i++) {
-                char c = p.charAt(i);
-                if (c <= 0x1F || c == 0x7F || c == '*' || c == '?' || c == ';' || Character.isWhitespace(c)) {
-                    throw new IllegalArgumentException("pathPrefix contains illegal characters: " + raw);
+            var normalizedPrefix = rawPrefix.strip();
+            for (int i = 0; i < normalizedPrefix.length(); i++) {
+                char ch = normalizedPrefix.charAt(i);
+                if (ch <= 0x1F || ch == 0x7F || ch == '*' || ch == '?' || ch == ';' || Character.isWhitespace(ch)) {
+                    throw new IllegalArgumentException("pathPrefix contains illegal characters: " + rawPrefix);
                 }
             }
-            if (!p.startsWith("/")) {
-                p = "/" + p;
+            if (!normalizedPrefix.startsWith("/")) {
+                normalizedPrefix = "/" + normalizedPrefix;
             }
-            while (p.length() > 1 && p.endsWith("/")) {
-                p = p.substring(0, p.length() - 1);
+            while (normalizedPrefix.length() > 1 && normalizedPrefix.endsWith("/")) {
+                normalizedPrefix = normalizedPrefix.substring(0, normalizedPrefix.length() - 1);
             }
-            normalized.add(p);
+            normalizedList.add(normalizedPrefix);
         }
-        return Collections.unmodifiableList(normalized);
+        return Collections.unmodifiableList(normalizedList);
     }
 
     private static boolean containsEncodedTraversalOrSeparator(String rawUri) {
         if (rawUri == null || rawUri.indexOf('%') < 0) {
             return false;
         }
-        String lower = rawUri.toLowerCase(Locale.ROOT);
-        return lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c");
+        var lowerUri = rawUri.toLowerCase(Locale.ROOT);
+        return lowerUri.contains("%2e%2e") || lowerUri.contains("%2f") || lowerUri.contains("%5c");
     }
 
     /**
@@ -351,38 +384,46 @@ public abstract class AbstractOpenApiSignatureFilter<P> extends OncePerRequestFi
         if (rawUri == null || rawUri.isEmpty()) {
             return null;
         }
-        Deque<String> stack = new ArrayDeque<>();
+        Deque<String> segmentStack = new ArrayDeque<>();
         int start = 0;
-        int len = rawUri.length();
-        while (start <= len) {
-            int slash = rawUri.indexOf('/', start);
-            int end = (slash < 0) ? len : slash;
+        int totalLength = rawUri.length();
+        while (start <= totalLength) {
+            int slashIndex = rawUri.indexOf('/', start);
+            int end = (slashIndex < 0) ? totalLength : slashIndex;
             if (end > start) {
-                String seg = rawUri.substring(start, end);
-                int semi = seg.indexOf(';');
-                if (semi >= 0) {
-                    seg = seg.substring(0, semi);
+                var segment = rawUri.substring(start, end);
+                int semicolonIndex = segment.indexOf(';');
+                if (semicolonIndex >= 0) {
+                    segment = segment.substring(0, semicolonIndex);
                 }
-                if ("..".equals(seg)) {
-                    if (!stack.isEmpty()) {
-                        stack.removeLast();
+                if ("..".equals(segment)) {
+                    if (!segmentStack.isEmpty()) {
+                        segmentStack.removeLast();
                     }
-                } else if (!seg.isEmpty() && !".".equals(seg)) {
-                    stack.addLast(seg);
+                } else if (!segment.isEmpty() && !".".equals(segment)) {
+                    segmentStack.addLast(segment);
                 }
             }
-            if (slash < 0) {
+            if (slashIndex < 0) {
                 break;
             }
-            start = slash + 1;
+            start = slashIndex + 1;
         }
-        if (stack.isEmpty()) {
+        if (segmentStack.isEmpty()) {
             return "/";
         }
-        StringBuilder sb = new StringBuilder(rawUri.length());
-        for (String seg : stack) {
-            sb.append('/').append(seg);
+        var normalizedBuilder = new StringBuilder(rawUri.length());
+        for (String segment : segmentStack) {
+            normalizedBuilder.append('/').append(segment);
         }
-        return sb.toString();
+        return normalizedBuilder.toString();
+    }
+
+    private record SignatureHeadersInput(
+            String appKey,       // 去空白后的应用标识
+            String timestamp,    // 校验通过的 Epoch 秒时间戳
+            String nonce,        // 校验通过的防重放随机数
+            String signature     // 请求头携带的原始签名串
+    ) {
     }
 }

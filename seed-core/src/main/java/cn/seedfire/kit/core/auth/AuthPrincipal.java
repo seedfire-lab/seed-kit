@@ -10,23 +10,15 @@ import java.util.Locale;
  * 及远期 {@code SeedAuth} OIDC {@code sub}（UUID），并通过 {@code authSource} 预留统一单点登录扩展位。
  *
  * <p>所有辅助方法均不以 {@code get}/{@code is} 开头，防止 JSON 序列化时输出多余字段。
- *
- * @param subjectId  主体唯一标识（非空白）
- * @param username   登录用户名（非空白）
- * @param role       角色编码（非空白，自动归一化为大写）
- * @param authSource 认证来源（空或空白默认回退为 {@link AuthSources#LOCAL}，自动归一化为大写）
- * @param tokenId    可选令牌唯一标识（JWT {@code jti}，非 JWT 场景可为 {@code null}）
- * @param issuedAt   可选签发时间（UTC {@link Instant}，可为 {@code null}）
- * @param expireAt   可选过期时间（UTC {@link Instant}，可为 {@code null}；与 {@code issuedAt} 同时非空时不可早于 {@code issuedAt}）
  */
 public record AuthPrincipal(
-        String subjectId,
-        String username,
-        String role,
-        String authSource,
-        String tokenId,
-        Instant issuedAt,
-        Instant expireAt
+        String subjectId,     // 主体唯一标识（非空白）
+        String username,      // 登录用户名（非空白）
+        String role,          // 角色编码（非空白，自动归一化为大写）
+        String authSource,    // 认证来源（空白默认回退为 AuthSources.LOCAL，自动归一化为大写）
+        String tokenId,       // 可选令牌唯一标识（JWT jti，非 JWT 场景可为 null）
+        Instant issuedAt,     // 可选签发时间（UTC Instant，可为 null）
+        Instant expireAt      // 可选过期时间（UTC Instant，可为 null；与 issuedAt 同时非空时不可早于 issuedAt）
 ) {
 
     public AuthPrincipal {
