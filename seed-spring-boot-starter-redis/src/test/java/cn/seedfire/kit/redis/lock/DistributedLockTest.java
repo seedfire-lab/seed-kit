@@ -1,4 +1,4 @@
-package cn.seedfire.kit.redis;
+package cn.seedfire.kit.redis.lock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,12 +25,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import cn.seedfire.kit.redis.SeedRedisKeyPrefix;
+
 @SuppressWarnings("unchecked")
-class SeedDistributedLockTest {
+class DistributedLockTest {
 
     private StringRedisTemplate redisTemplate;
     private ValueOperations<String, String> valueOps;
-    private SeedDistributedLock lock;
+    private DistributedLock lock;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -38,7 +40,7 @@ class SeedDistributedLockTest {
         this.redisTemplate = mock(StringRedisTemplate.class);
         this.valueOps = mock(ValueOperations.class);
         when(this.redisTemplate.opsForValue()).thenReturn(this.valueOps);
-        this.lock = new SeedDistributedLock(this.redisTemplate, SeedRedisKeyPrefix.of("seedpay:"));
+        this.lock = new DistributedLock(this.redisTemplate, SeedRedisKeyPrefix.of("seedpay:"));
     }
 
     @Test
@@ -48,9 +50,9 @@ class SeedDistributedLockTest {
         when(this.redisTemplate.execute(any(RedisScript.class), eq(Collections.singletonList("seedpay:lock:pay:order:1001")), any()))
                 .thenReturn(1L);
 
-        Optional<SeedDistributedLock.LockHandle> acquired = this.lock.tryLock("pay:order:1001", Duration.ofSeconds(10));
+        Optional<DistributedLock.LockHandle> acquired = this.lock.tryLock("pay:order:1001", Duration.ofSeconds(10));
         assertThat(acquired).isPresent();
-        SeedDistributedLock.LockHandle handle = acquired.get();
+        DistributedLock.LockHandle handle = acquired.get();
         assertThat(handle.lockName()).isEqualTo("pay:order:1001");
         assertThat(handle.fullKey()).isEqualTo("seedpay:lock:pay:order:1001");
         assertThat(handle.ownerToken()).isNotBlank();
@@ -84,7 +86,7 @@ class SeedDistributedLockTest {
 
         when(this.valueOps.setIfAbsent(eq("seedpay:lock:job-2"), anyString(), eq(Duration.ofMillis(100))))
                 .thenReturn(Boolean.TRUE);
-        SeedDistributedLock.LockHandle handle =
+        DistributedLock.LockHandle handle =
                 this.lock.tryLock("job-2", Duration.ofMillis(100), Duration.ofSeconds(60)).orElseThrow();
 
         when(this.redisTemplate.execute(any(RedisScript.class), anyList(), any(), any()))
@@ -106,7 +108,7 @@ class SeedDistributedLockTest {
         when(this.redisTemplate.execute(any(RedisScript.class), eq(Collections.singletonList("seedpay:lock:long-job")), any(), eq("15000")))
                 .thenReturn(1L, 0L);
 
-        SeedDistributedLock.LockHandle handle = this.lock.tryLock("long-job", Duration.ofSeconds(5)).orElseThrow();
+        DistributedLock.LockHandle handle = this.lock.tryLock("long-job", Duration.ofSeconds(5)).orElseThrow();
         assertThat(this.lock.renew(handle, Duration.ofSeconds(15))).isTrue();
         assertThat(this.lock.renew(handle, Duration.ofSeconds(15))).isFalse();
 
@@ -121,7 +123,7 @@ class SeedDistributedLockTest {
         when(this.valueOps.setIfAbsent(eq("seedpay:lock:retry-job"), anyString(), eq(Duration.ofSeconds(5))))
                 .thenReturn(Boolean.FALSE, Boolean.TRUE);
 
-        Optional<SeedDistributedLock.LockHandle> acquired =
+        Optional<DistributedLock.LockHandle> acquired =
                 this.lock.tryLock("retry-job", Duration.ofSeconds(5), Duration.ofMillis(300));
 
         assertThat(acquired).isPresent();
@@ -142,7 +144,7 @@ class SeedDistributedLockTest {
         when(this.valueOps.setIfAbsent(eq("seedpay:lock:busy"), anyString(), eq(Duration.ofSeconds(5))))
                 .thenReturn(Boolean.FALSE);
 
-        Optional<SeedDistributedLock.LockHandle> acquired =
+        Optional<DistributedLock.LockHandle> acquired =
                 this.lock.tryLock("busy", Duration.ofSeconds(5), Duration.ofMillis(60));
         assertThat(acquired).isEmpty();
     }
@@ -154,7 +156,7 @@ class SeedDistributedLockTest {
 
         Thread.currentThread().interrupt();
         try {
-            Optional<SeedDistributedLock.LockHandle> acquired =
+            Optional<DistributedLock.LockHandle> acquired =
                     this.lock.tryLock("int", Duration.ofSeconds(5), Duration.ofSeconds(2));
             assertThat(acquired).isEmpty();
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
@@ -224,7 +226,7 @@ class SeedDistributedLockTest {
         when(this.redisTemplate.execute(any(RedisScript.class), eq(Collections.singletonList("seedpay:lock:cap")), any()))
                 .thenReturn(1L);
 
-        SeedDistributedLock.LockHandle handle = this.lock.tryLock("cap", Duration.ofSeconds(5)).orElseThrow();
+        DistributedLock.LockHandle handle = this.lock.tryLock("cap", Duration.ofSeconds(5)).orElseThrow();
         assertThat(handle.ownerToken()).isEqualTo(tokenCaptor.getValue());
         assertThat(this.lock.unlock(handle)).isTrue();
     }

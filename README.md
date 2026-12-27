@@ -31,7 +31,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.5.1</version>
+            <version>0.5.2</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -211,7 +211,7 @@ seed:
       sanitize-payload: true       # 关闭脱敏时仍保留 512B 截断防写爆
 ```
 
-### 无状态 Redis 治理基线（`seed-spring-boot-starter-redis`，`v0.5.0`）
+### 无状态 Redis 治理基线（`seed-spring-boot-starter-redis`，`v0.5.0` / `v0.5.2`）
 
 - **强制命名空间前缀与输入防注入提示**：当容器存在 `StringRedisTemplate` 且 `seed.redis.enabled=true` 时，必须显式配置合法的 `seed.redis.key-prefix`（启动期 fail-fast；无 `StringRedisTemplate` 的 `@WebMvcTest` 等切片测试自动优雅退让）。`SeedRedisKeyPrefix.key(...)` 非末段严禁 `:` 防命名空间碰撞，末段允许 `:` 天然兼容 IPv6（如 `login:2001:db8::1`）与复合业务键；但仍严格拒绝空白、控制字符与 Redis Glob 通配符（`* ? [ ]`），**当 `bucket` / `lockName` 拼接不可信外部输入（如未清洗的 `X-Forwarded-For` 或登录表单 `username`）时，调用方须先做白名单校验或短哈希清洗，避免触发 `IllegalArgumentException` 演变为 500**。
 
@@ -220,10 +220,15 @@ seed:
   redis:
     enabled: true
     key-prefix: "seednotify:"      # 必填，匹配 ^[a-z0-9][a-z0-9_-]{1,31}:?$
+    lock:
+      enabled: true                # 默认启用 @Locked 声明式分布式锁切面（零 AspectJ 依赖）
+      advisor-order: 2147483597    # 默认 LOWEST_PRECEDENCE - 50（位于 @LogMethod 内层、@Transactional 外层）
+      tx-guard: WARN               # 活跃事务内加锁检测：WARN（默认）| FAIL | OFF
+      max-key-length: 160          # 业务 lockName 最大长度 [64, 512]，超长触发可读前缀 + SHA-256 截断
 ```
 
 - **四件套组件与一致性边界**（均采用单 Key 原子操作/Lua，天然兼容 Redis Cluster，严格 **fail-closed** 透出 Spring `DataAccessException`）：
-  - **`SeedDistributedLock`**：`SET NX PX` + ULID `ownerToken` 原子解锁/续租、`System.nanoTime()` 单调时钟等待重试（`[0, 60s]`）、`LockHandle` 幂等 `close()`；`executeWithLock`/`runWithLock` 仅用于短任务，涉钱终态防重仍须由 PostgreSQL 唯一约束兜底。
+  - **`DistributedLock` 与 `@Locked`**（`cn.seedfire.kit.redis.lock.*`，`v0.5.2` 自 `SeedDistributedLock` 精简迁入）：`SET NX PX` + ULID `ownerToken` 原子解锁/续租、`System.nanoTime()` 单调时钟等待重试（`[0, 60s]`）、`LockHandle` 幂等 `close()`；新增零 AspectJ 声明式 `@Locked` 注解，支持只读 SpEL 动态键、非阻塞 `LockNotAcquiredException` / 等待超时 `LockTimeoutException` 与定时任务 `FailStrategy.SKIP` 静默跳过，内置切面顺序与运行时活跃事务防呆护栏落实「锁外置、事务内置」；`executeWithLock`/`runWithLock`/`@Locked` 仅用于短任务，涉钱终态防重仍须由 PostgreSQL 唯一约束兜底。
   - **`SeedReplayStore`**：默认 11 分钟安全 TTL 的开放 API Nonce 原子去重（`tryAcquireNonce`）与 JWT `jti` 撤销（`revokeToken(AuthPrincipal)` 拒绝空 `tokenId`/`expireAt`、不反写已过期令牌、亚毫秒正 TTL 向上取整 `1ms`）。
   - **`SeedIdempotencyStore`**：单 Key 三态幂等状态机（`ACQUIRED` / `IN_PROGRESS` / `COMPLETED`），提供 `tryStart` / `renew` / `complete`（UTF-8 载荷上限 64KB，`null` 归一 `""`） / `release`；涉钱终态仍以数据库唯一约束为真相源。
   - **`SeedSlidingWindowRateLimiter`**：基于 Redis 服务端 `TIME` + `ZSET` 的原子滑动窗口限流，支持 `permits > 1` 的精确 `remaining` 与 `retryAfter` 计算及 `reset`。

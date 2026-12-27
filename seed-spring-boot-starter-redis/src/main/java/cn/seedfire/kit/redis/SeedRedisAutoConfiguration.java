@@ -10,6 +10,8 @@ import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfigurat
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import cn.seedfire.kit.redis.lock.DistributedLock;
+
 /**
  * SeedKit 无状态 Redis 治理组件自动装配。
  *
@@ -41,9 +43,9 @@ public class SeedRedisAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public SeedDistributedLock seedDistributedLock(StringRedisTemplate redisTemplate,
-                                                   SeedRedisKeyPrefix keyPrefix) {
-        return new SeedDistributedLock(redisTemplate, keyPrefix);
+    public DistributedLock distributedLock(StringRedisTemplate redisTemplate,
+                                           SeedRedisKeyPrefix keyPrefix) {
+        return new DistributedLock(redisTemplate, keyPrefix);
     }
 
     @Bean

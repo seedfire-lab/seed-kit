@@ -1,1 +1,2 @@
 cn.seedfire.kit.redis.SeedRedisAutoConfiguration
+cn.seedfire.kit.redis.lock.SeedDistributedLockAutoConfiguration

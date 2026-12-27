@@ -1,4 +1,4 @@
-package cn.seedfire.kit.redis;
+package cn.seedfire.kit.redis.lock;
 
 import java.time.Duration;
 import java.util.Collections;
@@ -15,6 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import cn.seedfire.kit.core.id.Ulid;
+import cn.seedfire.kit.redis.SeedRedisKeyPrefix;
 
 /**
  * 基于 {@code SET NX PX} 与原子 Lua 脚本的无状态 Redis 分布式锁（Key 归属 {@code <prefix>lock:<lockName>}）。
@@ -24,13 +25,16 @@ import cn.seedfire.kit.core.id.Ulid;
  *   <li><b>严格 Fail-Closed</b>：Redis 连接/超时/脚本执行异常原样向上透出 Spring {@code DataAccessException}，
  *       绝不静默返回 {@link Optional#empty()} 或 {@code false}；不对写操作做隐式重试；</li>
  *   <li><b>防误删与显式续租</b>：每次加锁签发唯一 {@link Ulid} {@code ownerToken}，解锁与续租均走单 Key Lua 原子比对；
- *       不启隐蔽后台看门狗线程，{@link #executeWithLock} / {@link #runWithLock} <b>仅适用于耗时远小于 {@code leaseTime} 的短任务</b>，
- *       长任务须使用 {@link #tryLock} 配合显式周期 {@link #renew(LockHandle, Duration)}，且 {@code renew} 返回 {@code false} 时须立即中止后续操作；</li>
+ *       不启隐蔽后台看门狗线程，{@link #executeWithLock} / {@link #runWithLock} 与 {@link Locked}
+ *       <b>仅适用于耗时远小于 {@code leaseTime} 的短任务</b>，长任务须使用 {@link #tryLock} 配合显式周期
+ *       {@link #renew(LockHandle, Duration)}，且 {@code renew} 返回 {@code false} 时须立即中止后续操作；</li>
  *   <li><b>资金一致性边界</b>：Redis 单主 {@code SET NX PX} 属于并发效率与调度协调锁，在主从异步切换下非强一致，
  *       涉钱业务（支付/退款/核销）终态防重仍须以 PostgreSQL 唯一约束与事务状态机为唯一真相源。</li>
  * </ul>
+ *
+ * @since 0.5.2
  */
-public class SeedDistributedLock {
+public class DistributedLock {
 
     /** 允许的最小租约时长（100ms）。 */
     public static final Duration MIN_LEASE_TIME = Duration.ofMillis(100);
@@ -41,7 +45,7 @@ public class SeedDistributedLock {
     /** {@link #tryLock(String, Duration, Duration)} 允许的最大等待时长（60s）。 */
     public static final Duration MAX_WAIT_TIME = Duration.ofSeconds(60);
 
-    private static final Logger log = LoggerFactory.getLogger(SeedDistributedLock.class);
+    private static final Logger log = LoggerFactory.getLogger(DistributedLock.class);
     private static final long MIN_RETRY_SLEEP_MS = 20L;
     private static final long MAX_RETRY_SLEEP_MS_EXCLUSIVE = 51L;
 
@@ -60,7 +64,7 @@ public class SeedDistributedLock {
     private final StringRedisTemplate redisTemplate;
     private final SeedRedisKeyPrefix keyPrefix;
 
-    public SeedDistributedLock(StringRedisTemplate redisTemplate, SeedRedisKeyPrefix keyPrefix) {
+    public DistributedLock(StringRedisTemplate redisTemplate, SeedRedisKeyPrefix keyPrefix) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate must not be null");
         this.keyPrefix = Objects.requireNonNull(keyPrefix, "keyPrefix must not be null");
     }
@@ -77,10 +81,10 @@ public class SeedDistributedLock {
         private final String lockName;
         private final String fullKey;
         private final String ownerToken;
-        private final SeedDistributedLock lock;
+        private final DistributedLock lock;
         private final AtomicBoolean released = new AtomicBoolean(false);
 
-        private LockHandle(String lockName, String fullKey, String ownerToken, SeedDistributedLock lock) {
+        private LockHandle(String lockName, String fullKey, String ownerToken, DistributedLock lock) {
             this.lockName = lockName;
             this.fullKey = fullKey;
             this.ownerToken = ownerToken;
@@ -245,14 +249,14 @@ public class SeedDistributedLock {
         }
     }
 
-    private static void validateLeaseTime(Duration leaseTime) {
+    static void validateLeaseTime(Duration leaseTime) {
         if (leaseTime == null || leaseTime.compareTo(MIN_LEASE_TIME) < 0 || leaseTime.compareTo(MAX_LEASE_TIME) > 0) {
             throw new IllegalArgumentException(
                     "leaseTime must be between " + MIN_LEASE_TIME + " and " + MAX_LEASE_TIME + ": " + leaseTime);
         }
     }
 
-    private static void validateWaitTime(Duration waitTime) {
+    static void validateWaitTime(Duration waitTime) {
         if (waitTime == null || waitTime.isNegative() || waitTime.compareTo(MAX_WAIT_TIME) > 0) {
             throw new IllegalArgumentException(
                     "waitTime must be between 0 and " + MAX_WAIT_TIME + ": " + waitTime);

@@ -62,6 +62,7 @@
                                 <bannedDependencies>
                                     <searchTransitive>true</searchTransitive>
                                     <excludes>
+                                        <exclude>org.aspectj:aspectjweaver</exclude>
                                         <exclude>jakarta.servlet:*</exclude>
                                         <exclude>javax.servlet:*</exclude>
                                         <exclude>org.springframework:spring-webmvc</exclude>
@@ -70,7 +71,7 @@
                                         <exclude>org.springframework.boot:spring-boot-starter-tomcat</exclude>
                                         <exclude>org.springframework.boot:spring-boot-starter-jetty</exclude>
                                     </excludes>
-                                    <message>seed-spring-boot-starter-redis 严禁引入任何 Servlet / Spring MVC 依赖（与 Web 层物理隔离红线）</message>
+                                    <message>seed-spring-boot-starter-redis 严禁引入 aspectjweaver 或任何 Servlet / Spring MVC 依赖</message>
                                 </bannedDependencies>
                             </rules>
                         </configuration>

@@ -26,6 +26,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 import cn.seedfire.kit.core.auth.AuthPrincipal;
 import cn.seedfire.kit.core.id.Ulid;
+import cn.seedfire.kit.redis.lock.DistributedLock;
 
 /**
  * 面向真实 Redis 8 的端到端 Lua 脚本与语义集成测试。
@@ -40,7 +41,7 @@ class SeedRedisLuaIntegrationTest {
     private static StringRedisTemplate redisTemplate;
 
     private SeedRedisKeyPrefix keyPrefix;
-    private SeedDistributedLock lock;
+    private DistributedLock lock;
     private SeedReplayStore replayStore;
     private SeedIdempotencyStore idempotencyStore;
     private SeedSlidingWindowRateLimiter rateLimiter;
@@ -74,7 +75,7 @@ class SeedRedisLuaIntegrationTest {
     void setUp() {
         String randomSuffix = Ulid.next().toLowerCase(Locale.ROOT).substring(0, 16);
         this.keyPrefix = SeedRedisKeyPrefix.of("it-" + randomSuffix + ":");
-        this.lock = new SeedDistributedLock(redisTemplate, this.keyPrefix);
+        this.lock = new DistributedLock(redisTemplate, this.keyPrefix);
         this.replayStore = new SeedReplayStore(redisTemplate, this.keyPrefix);
         this.idempotencyStore = new SeedIdempotencyStore(redisTemplate, this.keyPrefix);
         this.rateLimiter = new SeedSlidingWindowRateLimiter(redisTemplate, this.keyPrefix);
@@ -92,7 +93,7 @@ class SeedRedisLuaIntegrationTest {
 
     @Test
     void distributedLockLuaEndToEndAndMutualExclusion() throws Exception {
-        SeedDistributedLock.LockHandle handle = this.lock.tryLock("pay:order:42", Duration.ofSeconds(5)).orElseThrow();
+        DistributedLock.LockHandle handle = this.lock.tryLock("pay:order:42", Duration.ofSeconds(5)).orElseThrow();
         // Contended
         assertThat(this.lock.tryLock("pay:order:42", Duration.ofSeconds(5))).isEmpty();
 
@@ -121,7 +122,7 @@ class SeedRedisLuaIntegrationTest {
                     ready.countDown();
                     try {
                         start.await(5, TimeUnit.SECONDS);
-                        Optional<SeedDistributedLock.LockHandle> acquired =
+                        Optional<DistributedLock.LockHandle> acquired =
                                 this.lock.tryLock("concurrent-job", Duration.ofSeconds(5));
                         if (acquired.isPresent()) {
                             winners.incrementAndGet();
