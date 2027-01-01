@@ -94,15 +94,84 @@ class JwksKeyCacheTest {
         assertThat(cache.resolveKey("kid-evil").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
         assertThat(fetchCount.get()).isEqualTo(4);
 
-        // 4. After TTL expires and JWKS server goes down, previously cached keys are preserved
+        // 4. After TTL expires and JWKS server goes down, previously cached keys are preserved with backoff
         clock.advance(Duration.ofMinutes(11));
         failJwks.set(true);
+        int fetchesBeforeFailure = fetchCount.get();
         var preserved = cache.resolveKey("kid-1");
         assertThat(preserved.status()).isEqualTo(JwksKeyCache.Status.FOUND);
         assertThat(preserved.publicKey().getEncoded()).isEqualTo(keyPair1.getPublic().getEncoded());
+        assertThat(fetchCount.get()).isEqualTo(fetchesBeforeFailure + 1);
+
+        // Subsequent calls for cached kid within backoff window do NOT hammer the down JWKS endpoint
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
+        assertThat(fetchCount.get()).isEqualTo(fetchesBeforeFailure + 1);
 
         // Requesting an uncached kid while JWKS is down returns UNAVAILABLE
         assertThat(cache.resolveKey("kid-3").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+
+        // After backoff expires and JWKS recovers, cache refreshes cleanly again
+        clock.advance(Duration.ofSeconds(31));
+        failJwks.set(false);
+        int fetchesBeforeRecovery = fetchCount.get();
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
+        assertThat(fetchCount.get()).isEqualTo(fetchesBeforeRecovery + 1);
+    }
+
+    @Test
+    void boundsNegativeKidCacheAndSkipsNonEdDsaAlgEntries() {
+        var x1 = Ed25519ContextJwtCodec.encodeEd25519PublicKey(keyPair1.getPublic());
+        var x2 = Ed25519ContextJwtCodec.encodeEd25519PublicKey(keyPair2.getPublic());
+        var jwksPayload = "{\"keys\":["
+                + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"use\":\"sig\",\"alg\":\"EdDSA\",\"kid\":\"kid-1\",\"x\":\"" + x1 + "\"},"
+                + "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"kid-bad-alg\",\"x\":\"" + x2 + "\"}"
+                + "]}";
+        var fetchCount = new AtomicInteger(0);
+
+        RestClient stubClient = RestClient.builder()
+                .requestFactory((uri, method) -> new MockClientHttpRequest(method, uri) {
+                    @Override
+                    protected ClientHttpResponse executeInternal() {
+                        fetchCount.incrementAndGet();
+                        var response = new MockClientHttpResponse(
+                                jwksPayload.getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+                        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+                        return response;
+                    }
+                })
+                .build();
+
+        var clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
+        var cache = new JwksKeyCache(
+                "http://seedgate-engine:9090/.well-known/jwks.json",
+                Duration.ofMinutes(10),
+                Duration.ofSeconds(30),
+                2,
+                stubClient,
+                null,
+                clock);
+
+        // Non-EdDSA alg JWK is ignored; valid EdDSA JWK is loaded
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
+        assertThat(cache.resolveKey("kid-bad-alg").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        assertThat(fetchCount.get()).isEqualTo(2);
+
+        // Fill negative cache beyond max size = 2: kid-bad-alg evicted after adding kid-evil-1 & kid-evil-2
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(cache.resolveKey("kid-evil-1").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(cache.resolveKey("kid-evil-2").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        assertThat(fetchCount.get()).isEqualTo(4);
+
+        // kid-evil-1 and kid-evil-2 remain negatively cached (zero extra fetches)
+        assertThat(cache.resolveKey("kid-evil-1").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        assertThat(cache.resolveKey("kid-evil-2").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        assertThat(fetchCount.get()).isEqualTo(4);
+
+        // Earliest entry (kid-bad-alg) was evicted, so looking it up triggers a refresh
+        assertThat(cache.resolveKey("kid-bad-alg").status()).isEqualTo(JwksKeyCache.Status.UNKNOWN_KID);
+        assertThat(fetchCount.get()).isEqualTo(5);
     }
 
     private static String jwksJson(String kid, KeyPair pair) {

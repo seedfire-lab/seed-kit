@@ -126,6 +126,44 @@ class SeedAuthGuardAndModesTest {
                 .withUserConfiguration(BadCrossDomainParamController.class)
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().hasStackTraceContaining("Cross-domain misuse"));
+
+        // 5. Unsupported @CurrentUser / @CurrentAdmin parameter types blocked at startup
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadPrincipalParamTypeController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure()
+                        .hasStackTraceContaining("Unsupported @CurrentUser parameter type")
+                        .hasStackTraceContaining("Unsupported @CurrentAdmin parameter type"));
+
+        // 6. final / private methods annotated with @RequiresPermission blocked at startup (CGLIB cannot intercept)
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadUnproxyablePermissionMethodController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("cannot be intercepted by Spring AOP"));
+    }
+
+    @Test
+    void argumentResolverFailsClosedOnUnsupportedPrincipalTypesEvenWhenPathGuardDisabled() {
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay",
+                        "seed.auth.path-guard.enabled=false")
+                .withUserConfiguration(BadPrincipalParamTypeController.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+
+                    // Must NOT fall back to query param binding (?userId=victim); fails closed with 500
+                    mockMvc.perform(get("/c/bad-param").param("userId", "victim"))
+                            .andExpect(status().isInternalServerError());
+                    mockMvc.perform(get("/admin/bad-param").param("adminId", "999"))
+                            .andExpect(status().isInternalServerError());
+                });
     }
 
     @Test
@@ -292,6 +330,36 @@ class SeedAuthGuardAndModesTest {
 
         @GetMapping("/admin/misuse")
         ApiResponse<Void> misuseUserOnAdmin(@CurrentUser SeedUserPrincipal user) {
+            return ApiResponse.ok();
+        }
+    }
+
+    @RestController
+    static class BadPrincipalParamTypeController {
+
+        @GetMapping("/c/bad-param")
+        ApiResponse<String> badUserParam(@CurrentUser String userId) {
+            return ApiResponse.ok(userId);
+        }
+
+        @GetMapping("/admin/bad-param")
+        ApiResponse<Long> badAdminParam(@CurrentAdmin Long adminId) {
+            return ApiResponse.ok(adminId);
+        }
+    }
+
+    @RestController
+    static class BadUnproxyablePermissionMethodController {
+
+        @PostMapping("/admin/final-op")
+        @RequiresPermission("seedpay:order:edit")
+        public final ApiResponse<Void> finalMethod(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok();
+        }
+
+        @PostMapping("/admin/private-op")
+        @RequiresPermission("seedpay:order:edit")
+        private ApiResponse<Void> privateMethod(@CurrentAdmin SeedAdminPrincipal admin) {
             return ApiResponse.ok();
         }
     }

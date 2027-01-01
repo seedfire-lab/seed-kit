@@ -114,6 +114,8 @@ public final class PathNormalizer {
             if (lowerPath.contains("%2f")
                     || lowerPath.contains("%5c")
                     || lowerPath.contains("%2e%2e")
+                    || lowerPath.contains(".%2e")
+                    || lowerPath.contains("%2e.")
                     || lowerPath.contains("%00")
                     || lowerPath.contains("%3b")) {
                 throw SeedApiException.validation("Malformed or unsafe request path");
@@ -130,7 +132,7 @@ public final class PathNormalizer {
             int end = (slashIndex < 0) ? length : slashIndex;
             if (end > start) {
                 var segment = path.substring(start, end);
-                if ("..".equals(segment) || ".".equals(segment)) {
+                if ("..".equals(segment) || ".".equals(segment) || "%2e".equalsIgnoreCase(segment)) {
                     throw SeedApiException.validation("Malformed or unsafe request path");
                 }
             }

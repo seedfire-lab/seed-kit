@@ -33,13 +33,9 @@ public final class SeedPrincipalArgumentResolver implements HandlerMethodArgumen
 
     @Override
     public boolean supportsParameter(MethodParameter parameter) {
-        if (parameter.hasParameterAnnotation(CurrentUser.class)) {
-            return isUserPrincipalParameter(parameter);
-        }
-        if (parameter.hasParameterAnnotation(CurrentAdmin.class)) {
-            return SeedAdminPrincipal.class.isAssignableFrom(parameter.getParameterType());
-        }
-        return false;
+        // 只要标注 @CurrentUser 或 @CurrentAdmin 即由本解析器接管，避免类型错配时静默回退到请求参数绑定
+        return parameter.hasParameterAnnotation(CurrentUser.class)
+                || parameter.hasParameterAnnotation(CurrentAdmin.class);
     }
 
     @Override
@@ -48,12 +44,48 @@ public final class SeedPrincipalArgumentResolver implements HandlerMethodArgumen
                                   NativeWebRequest webRequest,
                                   WebDataBinderFactory binderFactory) {
         var currentUserAnnotation = parameter.getParameterAnnotation(CurrentUser.class);
+        var currentAdminAnnotation = parameter.getParameterAnnotation(CurrentAdmin.class);
+        if (currentUserAnnotation != null && currentAdminAnnotation != null) {
+            throw new IllegalStateException(
+                    "Parameter cannot be annotated with both @CurrentUser and @CurrentAdmin: " + parameter);
+        }
         if (currentUserAnnotation != null) {
+            if (!isSupportedUserParameterType(parameter)) {
+                throw new IllegalStateException(
+                        "@CurrentUser parameter type must be SeedUserPrincipal or Optional<SeedUserPrincipal>, actual: "
+                                + parameter.getGenericParameterType());
+            }
             return resolveCurrentUser(parameter, currentUserAnnotation);
+        }
+        if (!isSupportedAdminParameterType(parameter)) {
+            throw new IllegalStateException(
+                    "@CurrentAdmin parameter type must be SeedAdminPrincipal, actual: "
+                            + parameter.getGenericParameterType());
         }
         return SeedAuthContext.currentAdmin()
                 .orElseThrow(() -> SeedAuthException.unauthorized(
                         "ADMIN", this.properties.getAdminLoginUrl(), "Admin authentication required"));
+    }
+
+    /** 判断参数类型是否为 {@link CurrentUser} 支持的 {@code SeedUserPrincipal} 或 {@code Optional<SeedUserPrincipal>}。 */
+    static boolean isSupportedUserParameterType(MethodParameter parameter) {
+        Class<?> paramType = parameter.getParameterType();
+        if (SeedUserPrincipal.class.isAssignableFrom(paramType)) {
+            return true;
+        }
+        if (paramType == Optional.class) {
+            Type genericType = parameter.getGenericParameterType();
+            if (genericType instanceof ParameterizedType parameterizedType) {
+                Type[] args = parameterizedType.getActualTypeArguments();
+                return args.length == 1 && args[0] == SeedUserPrincipal.class;
+            }
+        }
+        return false;
+    }
+
+    /** 判断参数类型是否为 {@link CurrentAdmin} 支持的 {@code SeedAdminPrincipal}。 */
+    static boolean isSupportedAdminParameterType(MethodParameter parameter) {
+        return SeedAdminPrincipal.class.isAssignableFrom(parameter.getParameterType());
     }
 
     private Object resolveCurrentUser(MethodParameter parameter, CurrentUser annotation) {
@@ -73,20 +105,5 @@ public final class SeedPrincipalArgumentResolver implements HandlerMethodArgumen
                     "USER", this.properties.getCLoginUrl(), "User authentication required");
         }
         return null;
-    }
-
-    private static boolean isUserPrincipalParameter(MethodParameter parameter) {
-        Class<?> paramType = parameter.getParameterType();
-        if (SeedUserPrincipal.class.isAssignableFrom(paramType)) {
-            return true;
-        }
-        if (paramType == Optional.class) {
-            Type genericType = parameter.getGenericParameterType();
-            if (genericType instanceof ParameterizedType parameterizedType) {
-                Type[] args = parameterizedType.getActualTypeArguments();
-                return args.length == 1 && args[0] == SeedUserPrincipal.class;
-            }
-        }
-        return false;
     }
 }

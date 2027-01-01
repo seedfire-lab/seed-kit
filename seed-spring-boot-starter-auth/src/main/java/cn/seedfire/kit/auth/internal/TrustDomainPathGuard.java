@@ -1,6 +1,7 @@
 package cn.seedfire.kit.auth.internal;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -95,7 +96,7 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         Method method = handlerMethod.getMethod();
         var endpointName = beanType.getSimpleName() + "#" + method.getName();
 
-        // 校验类与方法上的 @RequiresPermission 权限码格式（无论路径是否豁免，声明了即校验）
+        // 校验类与方法上的 @RequiresPermission 权限码格式与 AOP 可代理性（无论路径是否豁免，声明了即校验）
         RequiresPermission classPermission = AnnotatedElementUtils.findMergedAnnotation(beanType, RequiresPermission.class);
         if (classPermission != null && checkedClasses.add(beanType)) {
             validatePermissionAnnotation(classPermission, beanType.getSimpleName(), violations);
@@ -103,6 +104,9 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         RequiresPermission methodPermission = AnnotatedElementUtils.findMergedAnnotation(method, RequiresPermission.class);
         if (methodPermission != null && checkedMethods.add(method)) {
             validatePermissionAnnotation(methodPermission, endpointName, violations);
+        }
+        if (classPermission != null || methodPermission != null) {
+            validatePermissionProxyability(beanType, method, endpointName, violations);
         }
 
         boolean hasPermissionOrPermit = classPermission != null
@@ -151,6 +155,36 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         }
     }
 
+    private static void validatePermissionProxyability(Class<?> beanType,
+                                                       Method method,
+                                                       String endpointName,
+                                                       List<String> violations) {
+        int methodModifiers = method.getModifiers();
+        if (Modifier.isPrivate(methodModifiers)
+                || Modifier.isFinal(methodModifiers)
+                || Modifier.isStatic(methodModifiers)) {
+            violations.add("@RequiresPermission on " + endpointName
+                    + " cannot be intercepted by Spring AOP because the method is private, final, or static");
+        }
+        if (Modifier.isFinal(beanType.getModifiers()) && !isDeclaredOnInterface(beanType, method)) {
+            violations.add("@RequiresPermission on " + endpointName
+                    + " cannot be intercepted by Spring CGLIB proxy because class "
+                    + beanType.getSimpleName() + " is final");
+        }
+    }
+
+    private static boolean isDeclaredOnInterface(Class<?> beanType, Method method) {
+        for (Class<?> iface : ClassUtils.getAllInterfacesForClassAsSet(beanType)) {
+            try {
+                iface.getMethod(method.getName(), method.getParameterTypes());
+                return true;
+            } catch (NoSuchMethodException ignored) {
+                // continue scanning interfaces
+            }
+        }
+        return false;
+    }
+
     private static void validateParameterAnnotations(HandlerMethod handlerMethod,
                                                      String normalizedPattern,
                                                      String endpointName,
@@ -160,13 +194,31 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         boolean isAdminDomain = PathNormalizer.matchesPrefix(normalizedPattern, "/admin");
 
         for (MethodParameter parameter : handlerMethod.getMethodParameters()) {
-            if (isUserOrPublicDomain && parameter.hasParameterAnnotation(CurrentAdmin.class)) {
-                violations.add("Cross-domain misuse on " + endpointName + " (" + normalizedPattern
-                        + "): @CurrentAdmin is forbidden on /c/** and /public/** endpoints");
+            boolean hasCurrentUser = parameter.hasParameterAnnotation(CurrentUser.class);
+            boolean hasCurrentAdmin = parameter.hasParameterAnnotation(CurrentAdmin.class);
+
+            if (hasCurrentUser && hasCurrentAdmin) {
+                violations.add("Invalid parameter annotation on " + endpointName + " (" + normalizedPattern
+                        + "): parameter cannot declare both @CurrentUser and @CurrentAdmin");
             }
-            if (isAdminDomain && parameter.hasParameterAnnotation(CurrentUser.class)) {
+            if (hasCurrentUser && !SeedPrincipalArgumentResolver.isSupportedUserParameterType(parameter)) {
+                violations.add("Unsupported @CurrentUser parameter type on " + endpointName + " (" + normalizedPattern
+                        + "): expected SeedUserPrincipal or Optional<SeedUserPrincipal>, actual "
+                        + parameter.getGenericParameterType().getTypeName());
+            }
+            if (hasCurrentAdmin && !SeedPrincipalArgumentResolver.isSupportedAdminParameterType(parameter)) {
+                violations.add("Unsupported @CurrentAdmin parameter type on " + endpointName + " (" + normalizedPattern
+                        + "): expected SeedAdminPrincipal, actual "
+                        + parameter.getGenericParameterType().getTypeName());
+            }
+
+            if (hasCurrentAdmin && !isAdminDomain) {
                 violations.add("Cross-domain misuse on " + endpointName + " (" + normalizedPattern
-                        + "): @CurrentUser is forbidden on /admin/** endpoints");
+                        + "): @CurrentAdmin is only allowed on /admin/** endpoints");
+            }
+            if (hasCurrentUser && !isUserOrPublicDomain) {
+                violations.add("Cross-domain misuse on " + endpointName + " (" + normalizedPattern
+                        + "): @CurrentUser is only allowed on /c/** and /public/** endpoints");
             }
         }
     }

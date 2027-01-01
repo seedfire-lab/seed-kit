@@ -221,6 +221,15 @@ class SeedAuthGatewayIntegrationTest {
                     mockMvc.perform(get("/admin/../public/info"))
                             .andExpect(status().isBadRequest())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR));
+                    mockMvc.perform(get(URI.create("http://localhost/admin/.%2e/public/info")))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR));
+                    mockMvc.perform(get(URI.create("http://localhost/admin/%2e./public/info")))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR));
+                    mockMvc.perform(get(URI.create("http://localhost/admin/%2e/orders")))
+                            .andExpect(status().isBadRequest())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR));
                     mockMvc.perform(get(URI.create("http://localhost/admin%2fsecret")))
                             .andExpect(status().isBadRequest())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.VALIDATION_ERROR));

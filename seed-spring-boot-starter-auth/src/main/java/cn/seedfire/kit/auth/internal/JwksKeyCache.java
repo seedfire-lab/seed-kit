@@ -31,10 +31,12 @@ public final class JwksKeyCache {
     private static final Logger log = LoggerFactory.getLogger(JwksKeyCache.class);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(1);    // JWKS HTTP 连接超时
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(2);       // JWKS HTTP 读取超时
+    private static final int DEFAULT_MAX_NEGATIVE_KID_CACHE_SIZE = 1024;      // 无效 kid 负缓存默认容量上限
 
     private final String jwksUri;                                             // JWKS 端点地址
     private final Duration cacheTtl;                                          // 正常缓存有效期
-    private final Duration unknownKidNegativeTtl;                             // 未知无效 kid 负缓存时长
+    private final Duration unknownKidNegativeTtl;                             // 未知无效 kid 负缓存时长与失败退避时长
+    private final int maxNegativeKidCacheSize;                                // 无效 kid 负缓存最大条目数
     private final RestClient restClient;                                      // 独立 RestClient 实例
     private final JsonMapper jsonMapper;                                      // Jackson 3 解析器
     private final Clock clock;                                                // 时钟源
@@ -43,6 +45,7 @@ public final class JwksKeyCache {
             new ConcurrentHashMap<>();                                        // 无效 kid 负缓存（kid -> expiresAt）
 
     private volatile KeySnapshot snapshot;                                    // 当前有效公钥快照（失败保活）
+    private volatile Instant staleRetryAfter = Instant.EPOCH;                 // 刷新失败后保活旧钥的退避截止时间
 
     public JwksKeyCache(String jwksUri,
                         Duration cacheTtl,
@@ -58,10 +61,22 @@ public final class JwksKeyCache {
                         RestClient restClient,
                         JsonMapper jsonMapper,
                         Clock clock) {
+        this(jwksUri, cacheTtl, unknownKidNegativeTtl, DEFAULT_MAX_NEGATIVE_KID_CACHE_SIZE,
+                restClient, jsonMapper, clock);
+    }
+
+    public JwksKeyCache(String jwksUri,
+                        Duration cacheTtl,
+                        Duration unknownKidNegativeTtl,
+                        int maxNegativeKidCacheSize,
+                        RestClient restClient,
+                        JsonMapper jsonMapper,
+                        Clock clock) {
         this.jwksUri = Objects.requireNonNull(jwksUri, "jwksUri must not be null").strip();
         this.cacheTtl = Objects.requireNonNull(cacheTtl, "cacheTtl must not be null");
         this.unknownKidNegativeTtl = Objects.requireNonNull(
                 unknownKidNegativeTtl, "unknownKidNegativeTtl must not be null");
+        this.maxNegativeKidCacheSize = Math.max(1, maxNegativeKidCacheSize);
         this.restClient = Objects.requireNonNull(restClient, "restClient must not be null");
         this.jsonMapper = jsonMapper == null ? JsonMapper.builder().build() : jsonMapper;
         this.clock = clock == null ? Clock.systemUTC() : clock;
@@ -87,15 +102,10 @@ public final class JwksKeyCache {
         var now = this.clock.instant();
         var current = this.snapshot;
 
-        // 1. 快速路径：未过期快照直接命中
-        if (current != null && now.isBefore(current.expiresAt())) {
-            var cachedKey = current.keys().get(keyId);
-            if (cachedKey != null) {
-                return KeyResolution.found(cachedKey);
-            }
-            if (isNegativelyCached(keyId, now)) {
-                return KeyResolution.UNKNOWN_KID;
-            }
+        // 1. 快速路径：未过期快照或失败退避期内保活旧钥直接命中
+        var fastResult = resolveFromCacheFast(current, keyId, now);
+        if (fastResult != null) {
+            return fastResult;
         }
 
         // 2. 慢路径：单飞加锁刷新 JWKS
@@ -103,14 +113,9 @@ public final class JwksKeyCache {
         try {
             now = this.clock.instant();
             current = this.snapshot;
-            if (current != null && now.isBefore(current.expiresAt())) {
-                var cachedKey = current.keys().get(keyId);
-                if (cachedKey != null) {
-                    return KeyResolution.found(cachedKey);
-                }
-                if (isNegativelyCached(keyId, now)) {
-                    return KeyResolution.UNKNOWN_KID;
-                }
+            fastResult = resolveFromCacheFast(current, keyId, now);
+            if (fastResult != null) {
+                return fastResult;
             }
 
             boolean refreshed = refreshInternal(now);
@@ -121,12 +126,13 @@ public final class JwksKeyCache {
                     this.negativeKidCache.remove(keyId);
                     return KeyResolution.found(refreshedKey);
                 }
-                this.negativeKidCache.put(keyId, now.plus(this.unknownKidNegativeTtl));
+                putNegativeKid(keyId, now);
                 return KeyResolution.UNKNOWN_KID;
             }
 
-            // 刷新失败保活：若旧快照仍含目标 kid，继续使用旧钥服务；否则返回 UNAVAILABLE
+            // 刷新失败保活：设置退避窗口避免后续请求反复阻塞，旧快照仍含目标 kid 时继续服务
             if (current != null) {
+                this.staleRetryAfter = now.plus(this.unknownKidNegativeTtl);
                 var staleKey = current.keys().get(keyId);
                 if (staleKey != null) {
                     return KeyResolution.found(staleKey);
@@ -136,6 +142,25 @@ public final class JwksKeyCache {
         } finally {
             this.refreshLock.unlock();
         }
+    }
+
+    private KeyResolution resolveFromCacheFast(KeySnapshot current, String keyId, Instant now) {
+        if (current == null) {
+            return null;
+        }
+        boolean fresh = now.isBefore(current.expiresAt());
+        boolean withinStaleBackoff = now.isBefore(this.staleRetryAfter);
+        if (!fresh && !withinStaleBackoff) {
+            return null;
+        }
+        var cachedKey = current.keys().get(keyId);
+        if (cachedKey != null) {
+            return KeyResolution.found(cachedKey);
+        }
+        if (fresh && isNegativelyCached(keyId, now)) {
+            return KeyResolution.UNKNOWN_KID;
+        }
+        return null;
     }
 
     // ---------- 内部刷新与 JWKS 解析 ----------
@@ -164,6 +189,7 @@ public final class JwksKeyCache {
                 return false;
             }
             this.snapshot = new KeySnapshot(parsedKeys, now.plus(this.cacheTtl));
+            this.staleRetryAfter = Instant.EPOCH;
             evictExpiredNegativeEntries(now);
             return true;
         } catch (RuntimeException ex) {
@@ -193,7 +219,11 @@ public final class JwksKeyCache {
             var kid = readText(jwkNode, "kid");
             var x = readText(jwkNode, "x");
             var use = readText(jwkNode, "use");
+            var alg = readText(jwkNode, "alg");
             if (use != null && !"sig".equals(use)) {
+                continue;
+            }
+            if (alg != null && !"EdDSA".equals(alg)) {
                 continue;
             }
             if (!"OKP".equals(kty) || !"Ed25519".equals(crv) || kid == null || x == null) {
@@ -219,6 +249,32 @@ public final class JwksKeyCache {
         }
         this.negativeKidCache.remove(keyId, expiresAt);
         return false;
+    }
+
+    private void putNegativeKid(String keyId, Instant now) {
+        if (this.negativeKidCache.size() >= this.maxNegativeKidCacheSize
+                && !this.negativeKidCache.containsKey(keyId)) {
+            evictExpiredNegativeEntries(now);
+            if (this.negativeKidCache.size() >= this.maxNegativeKidCacheSize) {
+                evictEarliestNegativeEntry();
+            }
+        }
+        this.negativeKidCache.put(keyId, now.plus(this.unknownKidNegativeTtl));
+    }
+
+    private void evictEarliestNegativeEntry() {
+        String oldestKey = null;
+        Instant oldestExpiry = null;
+        for (Map.Entry<String, Instant> entry : this.negativeKidCache.entrySet()) {
+            Instant expiry = entry.getValue();
+            if (oldestExpiry == null || expiry.isBefore(oldestExpiry)) {
+                oldestExpiry = expiry;
+                oldestKey = entry.getKey();
+            }
+        }
+        if (oldestKey != null) {
+            this.negativeKidCache.remove(oldestKey);
+        }
     }
 
     private void evictExpiredNegativeEntries(Instant now) {
