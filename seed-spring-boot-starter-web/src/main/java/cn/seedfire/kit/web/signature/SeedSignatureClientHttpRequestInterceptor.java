@@ -31,6 +31,7 @@ public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequ
     private final Supplier<SecretValue> secretKeySupplier;    // 动态私钥提供器（支持运行期密钥轮换）
     private final SeedSignatureHeaders headers;               // 签名协议头契约
     private final Clock clock;                                // UTC 时钟源
+    private final Supplier<String> internalActorSupplier;     // 可选：动态提供 X-Seed-Internal-Actor 审计操作人头值
 
     /** 使用静态密钥与标准默认签名头/UTC 时钟创建出站签名拦截器。 */
     public SeedSignatureClientHttpRequestInterceptor(String appKey, SecretValue secretKey) {
@@ -42,7 +43,7 @@ public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequ
                                                      SecretValue secretKey,
                                                      SeedSignatureHeaders headers,
                                                      Clock clock) {
-        this(appKey, validateStaticSecret(secretKey), headers, clock);
+        this(appKey, validateStaticSecret(secretKey), headers, clock, null);
     }
 
     /**
@@ -57,6 +58,27 @@ public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequ
                                                      Supplier<SecretValue> secretKeySupplier,
                                                      SeedSignatureHeaders headers,
                                                      Clock clock) {
+        this(appKey, secretKeySupplier, headers, clock, null);
+    }
+
+    /**
+     * 使用动态密钥与可选审计操作人提供器创建出站签名拦截器（支持自动透传 {@code X-Seed-Internal-Actor}）。
+     *
+     * <p>仅当 {@code internalActorSupplier} 返回非空白字符串且请求未显式设置该头时写入；
+     * 返回 {@code null}（如匿名态）时省略该头，严禁写入 {@code "anonymous"}。
+     *
+     * @param appKey                应用标识（非空白）
+     * @param secretKeySupplier     每次请求动态获取私钥的提供器（不可为 {@code null}，返回值不可为空）
+     * @param headers               签名请求头契约（为 {@code null} 时使用 {@link SeedSignatureHeaders#DEFAULTS}）
+     * @param clock                 时钟（为 {@code null} 时使用 {@link Clock#systemUTC()}）
+     * @param internalActorSupplier 可选审计操作人提供器（可为 {@code null}）
+     * @since 0.5.3
+     */
+    public SeedSignatureClientHttpRequestInterceptor(String appKey,
+                                                     Supplier<SecretValue> secretKeySupplier,
+                                                     SeedSignatureHeaders headers,
+                                                     Clock clock,
+                                                     Supplier<String> internalActorSupplier) {
         if (appKey == null || appKey.isBlank()) {
             throw new IllegalArgumentException("appKey must not be blank");
         }
@@ -64,6 +86,7 @@ public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequ
         this.secretKeySupplier = Objects.requireNonNull(secretKeySupplier, "secretKeySupplier must not be null");
         this.headers = headers == null ? SeedSignatureHeaders.DEFAULTS : headers;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.internalActorSupplier = internalActorSupplier;
     }
 
     @Override
@@ -98,6 +121,14 @@ public class SeedSignatureClientHttpRequestInterceptor implements ClientHttpRequ
         request.getHeaders().set(this.headers.timestampHeader(), timestamp);
         request.getHeaders().set(this.headers.nonceHeader(), nonce);
         request.getHeaders().set(this.headers.signatureHeader(), signature);
+
+        if (this.internalActorSupplier != null
+                && !request.getHeaders().containsHeader(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER)) {
+            var internalActor = this.internalActorSupplier.get();
+            if (internalActor != null && !internalActor.isBlank()) {
+                request.getHeaders().set(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER, internalActor.strip());
+            }
+        }
         return execution.execute(request, body);
     }
 

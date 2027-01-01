@@ -32,15 +32,21 @@ import cn.seedfire.kit.core.api.SeedApiException;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SeedApiExceptionHandler {
 
-    private final SeedWebExceptionProperties properties;
+    private final SeedApiErrorRenderer errorRenderer;    // 统一 SeedApiException 渲染器
 
     public SeedApiExceptionHandler(SeedWebExceptionProperties properties) {
-        this.properties = properties;
+        this(new SeedApiErrorRenderer(properties));
+    }
+
+    public SeedApiExceptionHandler(SeedApiErrorRenderer errorRenderer) {
+        this.errorRenderer = errorRenderer == null
+                ? new SeedApiErrorRenderer(new SeedWebExceptionProperties())
+                : errorRenderer;
     }
 
     @ExceptionHandler(SeedApiException.class)
     public ResponseEntity<ApiResponse<Object>> handleSeedApiException(SeedApiException ex,
                                                                       HttpServletRequest request) {
-        return SeedWebExceptionHandler.renderSeedApiException(ex, request, this.properties);
+        return this.errorRenderer.renderResponseEntity(ex, request);
     }
 }

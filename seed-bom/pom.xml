@@ -43,6 +43,11 @@
                 <artifactId>seed-spring-boot-starter-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>cn.seedfire</groupId>
+                <artifactId>seed-spring-boot-starter-auth</artifactId>
+                <version>${project.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>
