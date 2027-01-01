@@ -20,6 +20,20 @@ public record SeedSignatureHeaders(
     /** 默认应用标识头。 */
     public static final String DEFAULT_APP_KEY_HEADER = "X-Seed-App-Key";
 
+    /**
+     * 内网服务间调用默认标识头。
+     *
+     * @since 0.5.3
+     */
+    public static final String DEFAULT_SERVICE_ID_HEADER = "X-Seed-Service-Id";
+
+    /**
+     * 内网服务间审计操作人透传头（位于签名串外，依赖 {@code seed-net} 内网与调用方 AK/SK 信任边界）。
+     *
+     * @since 0.5.3
+     */
+    public static final String INTERNAL_ACTOR_HEADER = "X-Seed-Internal-Actor";
+
     /** 默认时间戳头（Unix Epoch 秒）。 */
     public static final String DEFAULT_TIMESTAMP_HEADER = "X-Seed-Timestamp";
 
@@ -34,6 +48,18 @@ public record SeedSignatureHeaders(
     /** 星火生态标准默认签名头配置。 */
     public static final SeedSignatureHeaders DEFAULTS = new SeedSignatureHeaders(
             DEFAULT_APP_KEY_HEADER,
+            DEFAULT_TIMESTAMP_HEADER,
+            DEFAULT_NONCE_HEADER,
+            DEFAULT_SIGNATURE_HEADER
+    );
+
+    /**
+     * 星火生态内网 {@code /inner/**} 标准默认签名头配置（与 {@code SeedAdmin} 既有头名对齐）。
+     *
+     * @since 0.5.3
+     */
+    public static final SeedSignatureHeaders INNER_DEFAULTS = new SeedSignatureHeaders(
+            DEFAULT_SERVICE_ID_HEADER,
             DEFAULT_TIMESTAMP_HEADER,
             DEFAULT_NONCE_HEADER,
             DEFAULT_SIGNATURE_HEADER

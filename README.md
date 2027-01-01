@@ -20,6 +20,7 @@
 | `seed-spring-boot-starter-web` | `cn.seedfire:seed-spring-boot-starter-web` | Servlet（Spring MVC）`X-Trace-Id` 透传、`ApiResponse` 补齐、兜底异常处理、HS256 JWT / Cookie 与双向 AK/SK 签名 | 已就绪 |
 | `seed-spring-boot-starter-webflux` | `cn.seedfire:seed-spring-boot-starter-webflux` | WebFlux `X-Trace-Id`、Micrometer 跨线程 MDC 传播与 `WebClient` 出口透传 | 已就绪 |
 | `seed-spring-boot-starter-redis` | `cn.seedfire:seed-spring-boot-starter-redis` | 无状态 Redis 命名空间前缀隔离、分布式锁、防重放/JWT 撤销、三态业务幂等与 Lua 滑动窗口频控 | 已就绪 |
+| `seed-spring-boot-starter-auth` | `cn.seedfire:seed-spring-boot-starter-auth` | 轻量 Servlet 信任域接入、`Ed25519` `X-Seed-Context` 验签、三模式 SPI、`@CurrentUser`/`@CurrentAdmin`/`@RequiresPermission` 与启动期路径硬护栏 | 已就绪 |
 
 ## 快速开始
 
@@ -31,7 +32,7 @@
         <dependency>
             <groupId>cn.seedfire</groupId>
             <artifactId>seed-bom</artifactId>
-            <version>0.5.2</version>
+            <version>0.5.3</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -61,6 +62,12 @@
     <dependency>
         <groupId>cn.seedfire</groupId>
         <artifactId>seed-spring-boot-starter-redis</artifactId>
+    </dependency>
+
+    <!-- 可选：Servlet 信任域认证与 B/C 端统一接入（零 Spring Security / 零 AspectJ / 零第三方 JWT 依赖） -->
+    <dependency>
+        <groupId>cn.seedfire</groupId>
+        <artifactId>seed-spring-boot-starter-auth</artifactId>
     </dependency>
 </dependencies>
 ```
@@ -180,10 +187,10 @@ seed:
 - **`Hs256JwtCodec` / `SessionCookieSupport`**（`cn.seedfire.kit.web.auth.*`）：
   - 基于 Jackson 3 `JsonMapper` 与纯 JDK `HmacSHA256`，校验密钥 `>= 32B`、`alg == "HS256"`、可选 `expectedIssuer`（`iss` 防同域跨服务串用）、秒级精度对齐、超长（>8KB）直接 401 拒绝及无状态 `revokedChecker` 与半程滑动续期 `shouldRenew`；
   - **401 语义错误码迁移提示**：过期令牌抛出 `401 TOKEN_EXPIRED`、已撤销令牌抛出 `401 TOKEN_REVOKED`、其余非法令牌抛出 `401 UNAUTHORIZED`；若存量前端仅按 `status === 401 && code === 'UNAUTHORIZED'` 触发登出跳转，请同步兼容 `TOKEN_EXPIRED` / `TOKEN_REVOKED` 或在业务认证门面层按需收敛；
-  - `SessionCookieSupport` 强制 `HttpOnly=true`、拒绝 `SameSite=None + secure=false`、归一化子路径防串泄漏并校验 RFC 6265 Cookie 值字符集。
-- **开放 API 双向 AK/SK 签名**（`cn.seedfire.kit.web.signature.*`）：
+  - `SessionCookieSupport` 强制 `HttpOnly=true`、拒绝 `SameSite=None + secure=false`、归一化子路径防串泄漏并校验 RFC 6265 Cookie 值字符集；`v0.5.3` 新增 `CookieSpec.domain`、`__Host-`/`__Secure-` 前缀不变量强护栏与 `hostLax` / `hostStrict` / `crossSubdomainLax` 快捷工厂。
+- **开放 API 与内网 `/inner/**` 双向 AK/SK 签名**（`cn.seedfire.kit.web.signature.*`）：
   - 入站继承 `AbstractOpenApiSignatureFilter<P>` 并通过 `FilterRegistrationBean` 限定路径（如 `/open/*`，`setOrder(DEFAULT_FILTER_ORDER)` 晚于 `TraceIdFilter`），内置有界 `CachedBodyHttpServletRequest`（默认 10MB）、验签通过后再记 Nonce 防缓存污染、回调可抛 `SeedApiException` 区分 401/403/503，错误统一输出 5 字段 `ApiResponse`；
-  - 出站在目标服务的 `RestClient` 显式挂载 `SeedSignatureClientHttpRequestInterceptor`（支持静态密钥或动态 `Supplier<SecretValue>`，与 `TraceIdClientHttpRequestInterceptor` 完全正交）。
+  - 出站在目标服务的 `RestClient` 显式挂载 `SeedSignatureClientHttpRequestInterceptor`（支持静态密钥或动态 `Supplier<SecretValue>`，与 `TraceIdClientHttpRequestInterceptor` 完全正交；`v0.5.3` 新增 `SeedSignatureHeaders.INNER_DEFAULTS` 与可选 `internalActorSupplier` 透传 `X-Seed-Internal-Actor`）。
 
 ```java
 // 出站自动签名示例
@@ -267,12 +274,72 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
 }
 ```
 
+### 信任域认证与 B/C 端统一接入（`seed-spring-boot-starter-auth`，`v0.5.3`）
+
+- **轻量零重依赖**：基于纯 JDK 17+ `Ed25519`（`Ed25519ContextJwtCodec`）与 Spring 原生 `MethodInterceptor` 实现，构建期通过 `maven-enforcer-plugin` 强制禁止引入 `aspectjweaver`、`spring-security`、`nimbus-jose-jwt`/`jjwt` 与 `archunit`。
+- **三模式平滑切换**：业务代码只依赖 `@CurrentUser`（支持 `required=false` 与 `Optional<SeedUserPrincipal>`）、`@CurrentAdmin`、`@RequiresPermission`（类+方法 AND 合并，`ALL`/`ANY`）、`@PermitAuthenticatedAdmin` 与 `SeedAuthContext`，在 `GATEWAY`（生态组网，JWKS 容错缓存 + 密钥轮换零抖动）、`STANDALONE`（宿主注册 `StandalonePrincipalResolver` + `AdminPermissionProvider`）与 `DEV_MOCK`（`prod`/`production` profile 自动阻断启动，默认关闭头覆盖）之间零代码改动切换。
+- **Fail-Closed 硬护栏**：启动期 `TrustDomainPathGuard` 执行四项强校验（六类前缀白名单、`/admin/**` 写接口权限声明、`<app_code>:<resource>:<action>` 三段式权限码格式、跨信任域参数注解防误用）；运行期 `SeedAuthFilter` 拦截路径穿越/编码分隔符/矩阵参数并对越界路径返回标准 JSON `404 NOT_FOUND`，Filter 与 MVC/AOP 层共享 `SeedApiErrorRenderer` 统一输出含 `traceId` 的 5 字段 `ApiResponse`。
+
+```java
+@RestController
+public class DemoOrderController {
+
+    // 公开免登（可选登录，未登录注入 null 或 Optional.empty()）
+    @GetMapping("/public/items/{id}")
+    public ApiResponse<String> detail(@CurrentUser(required = false) SeedUserPrincipal user,
+                                      @PathVariable String id) { ... }
+
+    // C 端强认证（ptype == USER）
+    @GetMapping("/c/orders")
+    public ApiResponse<String> myOrders(@CurrentUser SeedUserPrincipal user) { ... }
+
+    // B 端强认证 + 三段式权限码（首段必须匹配 seed.auth.app-code）
+    @PostMapping("/admin/orders/audit")
+    @RequiresPermission("seedpay:order:audit")
+    public ApiResponse<Void> audit(@CurrentAdmin SeedAdminPrincipal admin) { ... }
+}
+```
+
+- **配置项说明**（`application.yml`）：
+
+```yaml
+seed:
+  auth:
+    enabled: true                                                # 总开关
+    mode: GATEWAY                                                # GATEWAY | STANDALONE | DEV_MOCK
+    app-code: seedpay                                            # 必填，匹配 ^seed[a-z0-9]+$
+    c-login-url: /hub/login                                      # C 端 401 data.loginUrl
+    admin-login-url: /admin/login                                # B 端 401 data.loginUrl
+    gateway:
+      jwks-uri: http://seedgate-engine:9090/.well-known/jwks.json
+      jwks-cache-ttl: 10m                                        # [1m, 24h]
+      jwks-refresh-cooldown: 30s                                 # 未知无效 kid 负缓存时长
+      clock-skew: 10s                                            # [0s, 60s]
+    admin-permission:
+      enabled: true                                              # false 时容器须提供自定义 AdminPermissionProvider Bean
+      base-url: http://seedadmin-backend:8190
+      app-key: seedpay                                           # 写入 X-Seed-Service-Id
+      secret-key: ${SEEDADMIN_INNER_SEEDPAY_SECRET}
+      cache-ttl: 60s                                             # [5s, 5m]
+      cache-max-size: 10000
+      timeout: 1500ms                                            # connect=min(timeout,1s), read=timeout
+    path-guard:
+      enabled: true                                              # 启动期四项硬校验 + 运行期越界 404 兜底
+      exclude-patterns: ["/actuator/health/**", "/actuator/prometheus", "/error", "/.well-known/**"]
+    dev-mock:
+      user-id: dev-user-001
+      admin-id: "1"
+      permissions: ["*:*:*"]
+      data-scope: ALL
+      allow-header-override: false                               # 默认关闭，开启时启动打印 WARN
+```
+
 ### 当前已包含能力（`seed-core`）
 
 - **`AuditEvent` / `AuditLogSink`**（`cn.seedfire.kit.core.audit.*`）：纯 JDK 零依赖不可变审计事件契约（标量 `payload` 防并发污染与超限拦截）与批量下沉 SPI。
 - **`SeedEventEnvelope<T>`**（`cn.seedfire.kit.core.event.SeedEventEnvelope`）：纯 JDK 零依赖跨服务统一事件信封泛型 `record`（紧凑构造器严格校验防入站漏传 `eventId`/`occurredAt` 击穿幂等，`Builder` 负责默认值自动补齐；支持四段式 `eventType` 正则、`SlugCodes` `source`、`schemaVersion` `[1, 32767]`、防注入有界不可变 `headers`、`withAddedHeaders` 浅拷贝、脱敏 `toString()` 隐去 `payload`/头值，零 Jackson 依赖且严格 12 字段无污染）。
 - **`CommonErrorCodes` / `ApiResponse` / `PageQuery` / `PageResult` / `SeedApiException`**（`cn.seedfire.kit.core.api.*`）：纯 JDK 零依赖统一响应信封、分页参数防爆（`MAX_SIZE = 200`）与分页载荷、最小通用错误码（含 `SERVICE_UNAVAILABLE`）及 HTTP 语义业务异常基类（含 `payloadTooLarge`、`serviceUnavailable` 与自定义码 `unauthorized`）。
-- **`AuthPrincipal` / `AuthSources`**（`cn.seedfire.kit.core.auth.*`）：星火生态统一无状态认证身份记录（`subjectId`/`username`/`role`/`authSource`），预留 `SEED_AUTH` OIDC 扩展位。
+- **`AuthPrincipal` / `AuthSources` / `SeedPrincipalType` / `SeedActor` / `SeedDataScope` / `SeedContextClaims` / `Ed25519ContextJwtCodec` / `SafeRedirectValidator`**（`cn.seedfire.kit.core.auth.*`）：星火生态统一身份模型与中立数据范围、纯 JDK 17+ Ed25519 `X-Seed-Context` 上下文 JWT 编解码与 JWK 公钥解析（先验签再解析载荷、拒绝 `alg=none`/`crit`/重复键/超长令牌）以及防开放重定向校验器（`v0.5.3`）。
 - **`Money`**（`cn.seedfire.kit.core.money.Money`）：面向支付与财务的不可变金额值对象（`long minorUnits` + ISO-4217 2 位小数），严禁 `double`、异币种比较抛异常、确定性 `BigInteger` 最大余数分摊 `allocate` / `allocateEqually`（完整支持负金额退款/冲销）。
 - **`StateTransitions`**（`cn.seedfire.kit.core.state.StateTransitions`）：不可变枚举状态机合法迁移校验器，支持终态误配检查与自定义业务异常工厂。
 - **`PasswordHasher` / `SecretGenerator` / `SeedSignatureHeaders` / `SignatureValidator`**（`cn.seedfire.kit.core.crypto.*`）：PBKDF2-HMAC-SHA256 口令哈希（含长度防 DoS 与 `needsRehash`）、`SecureRandom` 高熵凭据与去易混字符可读短口令、下沉至内核供 Servlet/WebFlux/原生进程共享的 AK/SK 协议头与整秒时间窗/Nonce 校验器。

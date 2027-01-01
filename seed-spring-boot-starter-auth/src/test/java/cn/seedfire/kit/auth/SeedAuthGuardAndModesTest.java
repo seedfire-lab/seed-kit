@@ -1,0 +1,298 @@
+package cn.seedfire.kit.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.Set;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import cn.seedfire.kit.auth.internal.SeedAuthFilter;
+import cn.seedfire.kit.core.api.ApiResponse;
+import cn.seedfire.kit.core.auth.SeedActor;
+import cn.seedfire.kit.core.auth.SeedDataScope;
+import cn.seedfire.kit.web.exception.SeedWebExceptionAutoConfiguration;
+import cn.seedfire.kit.web.response.SeedWebResponseAutoConfiguration;
+import cn.seedfire.kit.web.trace.SeedWebTraceAutoConfiguration;
+import cn.seedfire.kit.web.trace.TraceIdFilter;
+
+class SeedAuthGuardAndModesTest {
+
+    private final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(
+                    JacksonAutoConfiguration.class,
+                    WebMvcAutoConfiguration.class,
+                    SeedWebTraceAutoConfiguration.class,
+                    SeedWebResponseAutoConfiguration.class,
+                    SeedWebExceptionAutoConfiguration.class,
+                    SeedAuthAutoConfiguration.class));
+
+    @AfterEach
+    void cleanup() {
+        SeedAuthContext.clear();
+        MDC.clear();
+    }
+
+    @Test
+    void startupFailFastBlocksProdDevMockInvalidAppCodeMissingStandaloneResolverAndMissingPermissionProvider() {
+        // 1. DEV_MOCK blocked under prod / production profiles
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=prod",
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("DEV_MOCK"));
+
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=production",
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("DEV_MOCK"));
+
+        // 2. Invalid app-code (missing / hyphenated / non-seed prefix) blocked
+        for (String badCode : new String[] { "", "pay", "seed-pay", "SeedPay" }) {
+            contextRunner
+                    .withPropertyValues(
+                            "seed.auth.mode=DEV_MOCK",
+                            "seed.auth.app-code=" + badCode)
+                    .run(context -> assertThat(context).hasFailed()
+                            .getFailure().hasStackTraceContaining("seed.auth.app-code"));
+        }
+
+        // 3. STANDALONE without StandalonePrincipalResolver blocked
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=STANDALONE",
+                        "seed.auth.app-code=seedadmin",
+                        "seed.auth.admin-permission.enabled=false")
+                .withBean(AdminPermissionProvider.class, () -> (a, s, app) ->
+                        new AdminPermissionSnapshot(a, app, true, Set.of(), Set.of("*:*:*"), SeedDataScope.ALL))
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("StandalonePrincipalResolver"));
+
+        // 4. admin-permission.enabled=false without custom AdminPermissionProvider blocked
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=GATEWAY",
+                        "seed.auth.app-code=seedadmin",
+                        "seed.auth.admin-permission.enabled=false")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("AdminPermissionProvider"));
+    }
+
+    @Test
+    void trustDomainPathGuardBlocksAllFourViolationCategoriesAtStartup() {
+        // 1. Endpoint outside six allowed prefixes
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadPrefixController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("/api/legacy"));
+
+        // 2. /admin/** write endpoint missing @RequiresPermission and @PermitAuthenticatedAdmin
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadAdminWriteNoPermissionController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("must declare @RequiresPermission or @PermitAuthenticatedAdmin"));
+
+        // 3. @RequiresPermission with wrong app prefix
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadPermissionPrefixController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("seedfin:bill:edit"));
+
+        // 4. Cross-domain parameter annotation misuse (@CurrentAdmin on /c/** and @CurrentUser on /admin/**)
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadCrossDomainParamController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("Cross-domain misuse"));
+    }
+
+    @Test
+    void supportsDevMockHardeningStandaloneModeAndInternalActorMdcValidation() {
+        // 1. DEV_MOCK default (allow-header-override=false) ignores X-Seed-Mock-* headers
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seednotify",
+                        "seed.auth.dev-mock.admin-id=7",
+                        "seed.auth.dev-mock.permissions=seednotify:channel:edit")
+                .withUserConfiguration(CompliantController.class)
+                .run(context -> {
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+
+                    mockMvc.perform(post("/admin/channels/save")
+                                    .header(SeedAuthHeaders.MOCK_ADMIN_HEADER, "999")
+                                    .header(SeedAuthHeaders.MOCK_PERMISSIONS_HEADER, ""))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("saved-by-7"));
+                });
+
+        // 2. DEV_MOCK with allow-header-override=true allows overriding admin & permissions
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seednotify",
+                        "seed.auth.dev-mock.allow-header-override=true")
+                .withUserConfiguration(CompliantController.class)
+                .run(context -> {
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+
+                    mockMvc.perform(post("/admin/channels/save")
+                                    .header(SeedAuthHeaders.MOCK_ADMIN_HEADER, "88")
+                                    .header(SeedAuthHeaders.MOCK_PERMISSIONS_HEADER, "seednotify:channel:edit"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("saved-by-88"));
+
+                    mockMvc.perform(post("/admin/channels/save")
+                                    .header(SeedAuthHeaders.MOCK_ADMIN_HEADER, "88")
+                                    .header(SeedAuthHeaders.MOCK_PERMISSIONS_HEADER, "seednotify:channel:view"))
+                            .andExpect(status().isForbidden());
+
+                    // MatchMode.ANY allows satisfying either listed permission
+                    mockMvc.perform(post("/admin/channels/audit")
+                                    .header(SeedAuthHeaders.MOCK_ADMIN_HEADER, "88")
+                                    .header(SeedAuthHeaders.MOCK_PERMISSIONS_HEADER, "seednotify:channel:audit"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("audited-by-88"));
+                });
+
+        // 2b. path-guard.enabled=false disables both startup guard and runtime 404 fallback
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay",
+                        "seed.auth.path-guard.enabled=false")
+                .withUserConfiguration(BadPrefixController.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+                    mockMvc.perform(get("/api/legacy"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("legacy"));
+                });
+
+        // 3. STANDALONE mode end-to-end
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=STANDALONE",
+                        "seed.auth.app-code=seednotify",
+                        "seed.auth.admin-permission.enabled=false")
+                .withBean(StandalonePrincipalResolver.class, () -> (req, domain) -> {
+                    var header = req.getHeader("X-Local-Admin");
+                    return header == null ? SeedActor.ANONYMOUS : SeedActor.admin(header);
+                })
+                .withBean(AdminPermissionProvider.class, () -> (adminId, sessionId, appCode) ->
+                        new AdminPermissionSnapshot(
+                                adminId, appCode, true, Set.of("admin"), Set.of("*:*:*"), SeedDataScope.ALL))
+                .withUserConfiguration(CompliantController.class)
+                .run(context -> {
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+
+                    mockMvc.perform(post("/admin/channels/save"))
+                            .andExpect(status().isUnauthorized());
+                    mockMvc.perform(post("/admin/channels/save").header("X-Local-Admin", "42"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("saved-by-42"));
+                });
+
+        // 4. SeedAuthContext.bindInternalActor validates format strictly
+        SeedAuthContext.bindInternalActor("admin:1001");
+        assertThat(MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR)).isEqualTo("admin:1001");
+        SeedAuthContext.clear();
+        assertThat(MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR)).isNull();
+
+        SeedAuthContext.bindInternalActor("anonymous:1");
+        SeedAuthContext.bindInternalActor("admin:1001\r\nforged");
+        SeedAuthContext.bindInternalActor("admin:bad value");
+        assertThat(MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR)).isNull();
+    }
+
+    @RestController
+    static class CompliantController {
+
+        @PostMapping("/admin/channels/save")
+        @RequiresPermission("seednotify:channel:edit")
+        public ApiResponse<String> saveChannel(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok("saved-by-" + admin.adminId());
+        }
+
+        @PostMapping("/admin/channels/audit")
+        @RequiresPermission(
+                value = { "seednotify:channel:edit", "seednotify:channel:audit" },
+                mode = RequiresPermission.MatchMode.ANY)
+        public ApiResponse<String> auditChannel(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok("audited-by-" + admin.adminId());
+        }
+    }
+
+    @RestController
+    static class BadPrefixController {
+
+        @GetMapping("/api/legacy")
+        ApiResponse<String> legacy() {
+            return ApiResponse.ok("legacy");
+        }
+    }
+
+    @RestController
+    static class BadAdminWriteNoPermissionController {
+
+        @PostMapping("/admin/unsafe/write")
+        ApiResponse<Void> unsafeWrite(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok();
+        }
+    }
+
+    @RestController
+    static class BadPermissionPrefixController {
+
+        @PostMapping("/admin/bills/edit")
+        @RequiresPermission("seedfin:bill:edit")
+        public ApiResponse<Void> wrongPrefix(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok();
+        }
+    }
+
+    @RestController
+    static class BadCrossDomainParamController {
+
+        @GetMapping("/c/misuse")
+        ApiResponse<Void> misuseAdminOnC(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok();
+        }
+
+        @GetMapping("/admin/misuse")
+        ApiResponse<Void> misuseUserOnAdmin(@CurrentUser SeedUserPrincipal user) {
+            return ApiResponse.ok();
+        }
+    }
+}

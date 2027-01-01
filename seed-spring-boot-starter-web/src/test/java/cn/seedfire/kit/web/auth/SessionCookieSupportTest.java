@@ -89,4 +89,51 @@ class SessionCookieSupportTest {
         assertThat(SessionCookieSupport.extractCookie(null, "SID")).isNull();
         assertThat(SessionCookieSupport.extractCookie(request, "  ")).isNull();
     }
+
+    @Test
+    void supportsDomainHostAndSecurePrefixInvariantsAndNewFactories() {
+        // 1. hostLax / hostStrict factories
+        var adminSpec = SessionCookieSupport.CookieSpec.hostLax("__Host-seed-admin-token");
+        assertThat(adminSpec.secure()).isTrue();
+        assertThat(adminSpec.sameSite()).isEqualTo("Lax");
+        assertThat(adminSpec.contextPath()).isEqualTo("/");
+        assertThat(adminSpec.domain()).isNull();
+
+        var strictSpec = SessionCookieSupport.CookieSpec.hostStrict("__Host-strict-token");
+        assertThat(strictSpec.sameSite()).isEqualTo("Strict");
+        assertThat(strictSpec.domain()).isNull();
+
+        // 2. crossSubdomainLax factory builds session & expired cookies with matching Domain
+        var crossSpec = SessionCookieSupport.CookieSpec.crossSubdomainLax("seed-user-token", true, ".seedfire.cn");
+        assertThat(crossSpec.domain()).isEqualTo(".seedfire.cn");
+        var crossSession = SessionCookieSupport.buildSessionCookie(crossSpec, "u-tok-1", 604800L);
+        assertThat(crossSession.getDomain()).isEqualTo(".seedfire.cn");
+        assertThat(crossSession.getPath()).isEqualTo("/");
+        assertThat(crossSession.getSameSite()).isEqualTo("Lax");
+        var crossExpired = SessionCookieSupport.buildExpiredCookie(crossSpec);
+        assertThat(crossExpired.getDomain()).isEqualTo(".seedfire.cn");
+        assertThat(crossExpired.getMaxAge()).isEqualTo(Duration.ZERO);
+
+        // 3. __Host- invariants: secure=true, path="/", domain=null
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("__Host-bad", false, "Lax", "/", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("__Host-bad", true, "Lax", "/admin", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("__Host-bad", true, "Lax", "/", ".seedfire.cn"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 4. __Secure- invariant: secure=true
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("__Secure-bad", false, "Lax", "/", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new SessionCookieSupport.CookieSpec("__Secure-ok", true, "Lax", "/hub", ".seedfire.cn").domain())
+                .isEqualTo(".seedfire.cn");
+
+        // 5. Invalid domain formats rejected
+        assertThatThrownBy(() -> SessionCookieSupport.CookieSpec.crossSubdomainLax("SID", true, "  "))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("SID", true, "Lax", "/", ".seedfire.cn;Path=/"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SessionCookieSupport.CookieSpec("SID", true, "Lax", "/", "bad..domain"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }
