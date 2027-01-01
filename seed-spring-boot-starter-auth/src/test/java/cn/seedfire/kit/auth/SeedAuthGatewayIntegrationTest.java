@@ -116,6 +116,8 @@ class SeedAuthGatewayIntegrationTest {
                 .withPropertyValues(
                         "seed.auth.mode=GATEWAY",
                         "seed.auth.app-code=seedpay",
+                        "seed.auth.c-login-url=/hub/login",
+                        "seed.auth.gateway.jwks-uri=http://127.0.0.1:9090/.well-known/jwks.json",
                         "seed.auth.admin-permission.enabled=false")
                 .withBean(Clock.class, () -> FIXED_CLOCK)
                 .withBean(JwksKeyCache.class, this::buildStubJwksCache)
@@ -289,6 +291,7 @@ class SeedAuthGatewayIntegrationTest {
                 .withPropertyValues(
                         "seed.auth.mode=GATEWAY",
                         "seed.auth.app-code=seedpay",
+                        "seed.auth.gateway.jwks-uri=http://127.0.0.1:9090/.well-known/jwks.json",
                         "seed.auth.admin-permission.enabled=false")
                 .withBean(Clock.class, () -> FIXED_CLOCK)
                 .withBean(JwksKeyCache.class, this::buildStubJwksCache)
@@ -315,6 +318,46 @@ class SeedAuthGatewayIntegrationTest {
                     mockMvc.perform(post("/admin/logout").header(SeedAuthHeaders.CONTEXT_HEADER, adminToken))
                             .andExpect(status().isServiceUnavailable())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.AUTH_UNAVAILABLE));
+                });
+    }
+
+    @Test
+    void supportsNeutralDefaultLoginUrlCustomAppCodeAndCustomExpectedIssuer() {
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=GATEWAY",
+                        "seed.auth.app-code=acme-billing",
+                        "seed.auth.gateway.jwks-uri=http://127.0.0.1:9090/.well-known/jwks.json",
+                        "seed.auth.gateway.expected-issuer=acme-gateway",
+                        "seed.auth.admin-permission.enabled=false")
+                .withBean(Clock.class, () -> FIXED_CLOCK)
+                .withBean(JwksKeyCache.class, this::buildStubJwksCache)
+                .withBean(AdminPermissionProvider.class, () -> (a, s, app) -> this.stubSnapshot.get())
+                .withUserConfiguration(PublicAndUserController.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .build();
+
+                    // Neutral default c-login-url is /login
+                    mockMvc.perform(get("/c/orders"))
+                            .andExpect(status().isUnauthorized())
+                            .andExpect(jsonPath("$.data.loginUrl").value("/login"));
+
+                    // Token issued by custom expected-issuer succeeds
+                    var customToken = signTokenWithIssuer(
+                            "acme-gateway", SeedPrincipalType.USER, "u_acme_1", "sess_1", "acme-billing", NOW.plusSeconds(60));
+                    mockMvc.perform(get("/c/orders").header(SeedAuthHeaders.CONTEXT_HEADER, customToken))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data").value("u_acme_1"));
+
+                    // Default seed-gate issuer is rejected when expected-issuer is acme-gateway
+                    var defaultIssuerToken = signTokenWithIssuer(
+                            Ed25519ContextJwtCodec.EXPECTED_ISSUER, SeedPrincipalType.USER, "u_acme_1", "sess_1",
+                            "acme-billing", NOW.plusSeconds(60));
+                    mockMvc.perform(get("/c/orders").header(SeedAuthHeaders.CONTEXT_HEADER, defaultIssuerToken))
+                            .andExpect(status().isUnauthorized());
                 });
     }
 
@@ -403,8 +446,17 @@ class SeedAuthGatewayIntegrationTest {
     }
 
     private static String signToken(SeedPrincipalType ptype, String sub, String sid, String aud, Instant exp) {
+        return signTokenWithIssuer(Ed25519ContextJwtCodec.EXPECTED_ISSUER, ptype, sub, sid, aud, exp);
+    }
+
+    private static String signTokenWithIssuer(String issuer,
+                                              SeedPrincipalType ptype,
+                                              String sub,
+                                              String sid,
+                                              String aud,
+                                              Instant exp) {
         var claims = new SeedContextClaims(
-                Ed25519ContextJwtCodec.EXPECTED_ISSUER,
+                issuer,
                 aud,
                 "01JTI001",
                 ptype,

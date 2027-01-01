@@ -134,6 +134,15 @@ class Ed25519ContextJwtCodecTest {
                 .extracting(ex -> ((SeedContextJwtException) ex).reason())
                 .isEqualTo(Reason.INVALID_ISSUER);
 
+        // Custom expectedIssuer overload accepts matching non-default gateway issuer
+        var customIssuerClaims = new SeedContextClaims(
+                "acme-gateway", "billing", "jti-custom", SeedPrincipalType.USER, "u1", "sess_1", Set.of(), null,
+                NOW, NOW.plusSeconds(60));
+        var customIssuerToken = Ed25519ContextJwtCodec.sign(customIssuerClaims, "kid-1", keyPair1.getPrivate());
+        assertThat(Ed25519ContextJwtCodec.verify(
+                customIssuerToken, keyPair1.getPublic(), "acme-gateway", "billing", FIXED_CLOCK, Duration.ofSeconds(10)))
+                .isEqualTo(customIssuerClaims);
+
         // Excessive lifetime (> MAX_TOKEN_TTL = 5m) -> INVALID_CLAIMS
         var longLivedClaims = new SeedContextClaims(
                 Ed25519ContextJwtCodec.EXPECTED_ISSUER, "seedpay", "jti-long", SeedPrincipalType.USER,

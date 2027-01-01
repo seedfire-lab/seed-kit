@@ -66,8 +66,8 @@ class SeedAuthGuardAndModesTest {
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().hasStackTraceContaining("DEV_MOCK"));
 
-        // 2. Invalid app-code (missing / hyphenated / non-seed prefix) blocked
-        for (String badCode : new String[] { "", "pay", "seed-pay", "SeedPay" }) {
+        // 2. Invalid app-code (missing / too short / uppercase / digit-leading / colon) blocked; generic non-seed codes allowed
+        for (String badCode : new String[] { "", "a", "1pay", "SeedPay", "pay:admin", "pay/a" }) {
             contextRunner
                     .withPropertyValues(
                             "seed.auth.mode=DEV_MOCK",
@@ -75,6 +75,35 @@ class SeedAuthGuardAndModesTest {
                     .run(context -> assertThat(context).hasFailed()
                             .getFailure().hasStackTraceContaining("seed.auth.app-code"));
         }
+        for (String goodCode : new String[] { "billing", "acme-crm", "order_svc", "seedpay" }) {
+            contextRunner
+                    .withPropertyValues(
+                            "seed.auth.mode=DEV_MOCK",
+                            "seed.auth.app-code=" + goodCode)
+                    .run(context -> assertThat(context).hasNotFailed());
+        }
+
+        // 2b. Missing jwks-uri in GATEWAY mode fails fast (no hardcoded ecosystem default)
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=GATEWAY",
+                        "seed.auth.app-code=billing",
+                        "seed.auth.admin-permission.enabled=false")
+                .withBean(AdminPermissionProvider.class, () -> (a, s, app) ->
+                        new AdminPermissionSnapshot(a, app, true, Set.of(), Set.of("*:*:*"), SeedDataScope.ALL))
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("seed.auth.gateway.jwks-uri"));
+
+        // 2c. Missing admin-permission.base-url when enabled=true fails fast (no hardcoded ecosystem default)
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=GATEWAY",
+                        "seed.auth.app-code=billing",
+                        "seed.auth.gateway.jwks-uri=http://127.0.0.1:9090/.well-known/jwks.json",
+                        "seed.auth.admin-permission.app-key=billing",
+                        "seed.auth.admin-permission.secret-key=secret-1234567890")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("seed.auth.admin-permission.base-url"));
 
         // 3. STANDALONE without StandalonePrincipalResolver blocked
         contextRunner
@@ -92,6 +121,7 @@ class SeedAuthGuardAndModesTest {
                 .withPropertyValues(
                         "seed.auth.mode=GATEWAY",
                         "seed.auth.app-code=seedadmin",
+                        "seed.auth.gateway.jwks-uri=http://127.0.0.1:9090/.well-known/jwks.json",
                         "seed.auth.admin-permission.enabled=false")
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().hasStackTraceContaining("AdminPermissionProvider"));

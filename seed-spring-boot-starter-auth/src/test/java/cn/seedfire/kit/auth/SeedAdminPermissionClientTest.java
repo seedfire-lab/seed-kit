@@ -146,15 +146,23 @@ class SeedAdminPermissionClientTest {
     void rejectsNonNumericAdminIdAndMapsAllUpstreamErrorsTo503WithoutNegativeCaching() {
         var client = buildClient(Duration.ofSeconds(60), 100);
 
-        // 1. Path injection / non-numeric adminId rejected before HTTP call -> 401 UNAUTHORIZED
-        assertThatThrownBy(() -> client.load("../admin", "sess_1", "seedpay"))
-                .isInstanceOf(SeedAuthException.class)
-                .satisfies(ex -> {
-                    var authEx = (SeedAuthException) ex;
-                    assertThat(authEx.httpStatus()).isEqualTo(401);
-                    assertThat(authEx.errorCode()).isEqualTo(CommonErrorCodes.UNAUTHORIZED);
-                });
+        // 1. Path injection / illegal adminId rejected before HTTP call -> 401 UNAUTHORIZED
+        for (String badAdminId : List.of("../admin", "admin/1", "admin 1", "admin?x=1")) {
+            assertThatThrownBy(() -> client.load(badAdminId, "sess_1", "seedpay"))
+                    .isInstanceOf(SeedAuthException.class)
+                    .satisfies(ex -> {
+                        var authEx = (SeedAuthException) ex;
+                        assertThat(authEx.httpStatus()).isEqualTo(401);
+                        assertThat(authEx.errorCode()).isEqualTo(CommonErrorCodes.UNAUTHORIZED);
+                    });
+        }
         assertThat(this.requestCount.get()).isZero();
+
+        // 1b. Non-numeric safe adminId (ULID / UUID / alphanumeric with _ or -) is accepted
+        this.responseBody.set(validPermissionEnvelope("01JADMIN_01-A", "seedpay", true));
+        assertThat(client.load("01JADMIN_01-A", "sess_ulid", "seedpay").adminId()).isEqualTo("01JADMIN_01-A");
+        assertThat(this.requestCount.get()).isEqualTo(1);
+        this.responseBody.set(validPermissionEnvelope("1001", "seedpay", true));
 
         // 2. HTTP 401 / 403 / 500 from SeedAdmin -> all 503 AUTH_UNAVAILABLE (never 403 APP_FORBIDDEN)
         for (int errStatus : List.of(401, 403, 500)) {

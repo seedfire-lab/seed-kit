@@ -42,7 +42,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>核心保障：
  * <ul>
- *   <li>拼接 URL 前严格校验 {@code adminId} 匹配 {@code ^[0-9]{1,20}$} 防路径注入；</li>
+ *   <li>拼接 URL 前严格校验 {@code adminId} 匹配 {@code ^[A-Za-z0-9_-]{1,64}$} 防路径注入（兼容数字/雪花/ULID/UUID）；</li>
  *   <li>使用独立 {@code RestClient}，自动挂载 {@code X-Trace-Id} 透传与 {@code CanonicalRequestSigner} 内网签名
  *       （{@code SeedSignatureHeaders.INNER_DEFAULTS} + {@code X-Seed-Internal-Actor}）；</li>
  *   <li>同键并发 {@code single-flight} 合并 + 有界 TTL 缓存（5xx/超时故障绝不负缓存）；</li>
@@ -55,9 +55,9 @@ import tools.jackson.databind.json.JsonMapper;
 public final class SeedAdminPermissionClient implements AdminPermissionProvider {
 
     private static final Logger log = LoggerFactory.getLogger(SeedAdminPermissionClient.class);
-    private static final Pattern ADMIN_ID_PATTERN = Pattern.compile("^[0-9]{1,20}$");    // 防路径注入的纯数字管理员 ID 格式
-    private static final Duration MAX_CONNECT_TIMEOUT = Duration.ofSeconds(1);           // 连接超时上限（1s）
-    private static final int MAX_RESPONSE_BYTES = 256 * 1024;                            // 权限响应体最大读取上限（256 KB）
+    private static final Pattern ADMIN_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");    // 防路径注入的安全管理员 ID 格式（兼容数字/ULID/UUID）
+    private static final Duration MAX_CONNECT_TIMEOUT = Duration.ofSeconds(1);                   // 连接超时上限（1s）
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;                                    // 权限响应体最大读取上限（256 KB）
 
     private final String baseUrl;                                                        // SeedAdmin 内网基地址（无尾斜杠）
     private final String adminLoginUrl;                                                  // 401 登录跳转指引地址

@@ -311,24 +311,25 @@ seed:
   auth:
     enabled: true                                                # 总开关
     mode: GATEWAY                                                # GATEWAY | STANDALONE | DEV_MOCK
-    app-code: seedpay                                            # 必填，匹配 ^seed[a-z0-9]+$
-    c-login-url: /hub/login                                      # C 端 401 data.loginUrl
+    app-code: seedpay                                            # 必填，开源通用标识 ^[a-z][a-z0-9_-]{1,31}$
+    c-login-url: /hub/login                                      # C 端 401 data.loginUrl（代码中默认为 /login，可根据实际需求覆盖，如这里/hub/login）
     admin-login-url: /admin/login                                # B 端 401 data.loginUrl
     gateway:
-      jwks-uri: http://seedgate-engine:9090/.well-known/jwks.json
+      jwks-uri: http://seedgate-engine:9090/.well-known/jwks.json # GATEWAY 模式必填（无硬编码默认，防隐式绑定拓扑）
+      expected-issuer: seed-gate                                 # 期望 JWT iss（默认 seed-gate，可按需覆盖）
       jwks-cache-ttl: 10m                                        # [1m, 24h]
-      jwks-refresh-cooldown: 30s                                 # 未知无效 kid 负缓存时长
+      jwks-refresh-cooldown: 30s                                 # 未知无效 kid 负缓存与失败退避时长
       clock-skew: 10s                                            # [0s, 60s]
     admin-permission:
       enabled: true                                              # false 时容器须提供自定义 AdminPermissionProvider Bean
-      base-url: http://seedadmin-backend:8190
+      base-url: http://seedadmin-backend:8190                    # 启用远程拉取时必填（无硬编码默认）
       app-key: seedpay                                           # 写入 X-Seed-Service-Id
       secret-key: ${SEEDADMIN_INNER_SEEDPAY_SECRET}
       cache-ttl: 60s                                             # [5s, 5m]
       cache-max-size: 10000
       timeout: 1500ms                                            # connect=min(timeout,1s), read=timeout
     path-guard:
-      enabled: true                                              # 启动期四项硬校验 + 运行期越界 404 兜底
+      enabled: true                                              # 启动期硬校验 + 运行期越界 404 兜底
       exclude-patterns: ["/actuator/health/**", "/actuator/prometheus", "/error", "/.well-known/**"]
     dev-mock:
       user-id: dev-user-001

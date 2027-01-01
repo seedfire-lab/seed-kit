@@ -40,7 +40,7 @@ import cn.seedfire.kit.core.auth.SeedContextJwtException.Reason;
  */
 public final class Ed25519ContextJwtCodec {
 
-    /** {@code X-Seed-Context} 预期签发者标识。 */
+    /** 默认 {@code X-Seed-Context} 签发者标识（可通过带 {@code expectedIssuer} 重载覆盖）。 */
     public static final String EXPECTED_ISSUER = "seed-gate";
 
     /** 默认验签时钟偏移容忍窗口（±10 秒）。 */
@@ -111,10 +111,23 @@ public final class Ed25519ContextJwtCodec {
     }
 
     /**
+     * 使用默认签发者（{@link #EXPECTED_ISSUER}）先验签再解析载荷并校验全部标准声明。
+     */
+    public static SeedContextClaims verify(
+            String token,
+            PublicKey publicKey,
+            String expectedAudience,
+            Clock clock,
+            Duration clockSkew) {
+        return verify(token, publicKey, EXPECTED_ISSUER, expectedAudience, clock, clockSkew);
+    }
+
+    /**
      * 先验签再解析载荷并校验 {@code iss}/{@code aud}/{@code ptype}/{@code sub}-{@code sid} 一致性/{@code exp}/{@code iat}。
      *
      * @param token            紧凑格式 JWT 字符串
      * @param publicKey        Ed25519 公钥（非空）
+     * @param expectedIssuer   期望签发者（非空白，默认 {@link #EXPECTED_ISSUER}）
      * @param expectedAudience 期望受众（本服务固定 {@code app_code}，非空白）
      * @param clock            时钟源（为 {@code null} 时使用 {@link Clock#systemUTC()}）
      * @param clockSkew        允许的时钟偏移（为 {@code null} 时使用 {@link #DEFAULT_CLOCK_SKEW}，不可为负）
@@ -123,11 +136,15 @@ public final class Ed25519ContextJwtCodec {
     public static SeedContextClaims verify(
             String token,
             PublicKey publicKey,
+            String expectedIssuer,
             String expectedAudience,
             Clock clock,
             Duration clockSkew) {
         if (publicKey == null) {
             throw new SeedContextJwtException(Reason.INVALID_KEY, "publicKey must not be null");
+        }
+        if (expectedIssuer == null || expectedIssuer.isBlank()) {
+            throw new IllegalArgumentException("expectedIssuer must not be blank");
         }
         if (expectedAudience == null || expectedAudience.isBlank()) {
             throw new IllegalArgumentException("expectedAudience must not be blank");
@@ -148,7 +165,8 @@ public final class Ed25519ContextJwtCodec {
 
         // 3. 解析并校验 Payload 标准声明与主体一致性
         var payloadMap = decodeJsonObject(segments.payloadSegment(), "Invalid JWT payload JSON");
-        return buildAndValidateClaims(payloadMap, expectedAudience.strip(), effectiveClock.instant(), effectiveSkew);
+        return buildAndValidateClaims(
+                payloadMap, expectedIssuer.strip(), expectedAudience.strip(), effectiveClock.instant(), effectiveSkew);
     }
 
     /**
@@ -303,12 +321,15 @@ public final class Ed25519ContextJwtCodec {
     }
 
     private static SeedContextClaims buildAndValidateClaims(Map<String, Object> payloadMap,
+                                                            String expectedIssuer,
                                                             String expectedAudience,
                                                             Instant now,
                                                             Duration clockSkew) {
         var issuer = requireStringClaim(payloadMap, "iss", Reason.INVALID_ISSUER);
-        if (!EXPECTED_ISSUER.equals(issuer)) {
-            throw new SeedContextJwtException(Reason.INVALID_ISSUER, "Unexpected JWT issuer: " + issuer);
+        if (!expectedIssuer.equals(issuer)) {
+            throw new SeedContextJwtException(
+                    Reason.INVALID_ISSUER,
+                    "Unexpected JWT issuer: expected=" + expectedIssuer + ", actual=" + issuer);
         }
 
         var audience = requireStringClaim(payloadMap, "aud", Reason.INVALID_AUDIENCE);

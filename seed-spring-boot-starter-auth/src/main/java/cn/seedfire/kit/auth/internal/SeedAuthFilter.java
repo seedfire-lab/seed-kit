@@ -334,6 +334,7 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
             var claims = Ed25519ContextJwtCodec.verify(
                     rawToken,
                     keyResolution.publicKey(),
+                    this.properties.getGateway().getExpectedIssuer(),
                     this.properties.getAppCode(),
                     this.clock,
                     this.properties.getGateway().getClockSkew());

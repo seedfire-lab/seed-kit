@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.core.env.Environment;
 
+import cn.seedfire.kit.core.auth.Ed25519ContextJwtCodec;
 import cn.seedfire.kit.core.auth.SeedDataScope;
 
 /**
@@ -22,8 +23,8 @@ import cn.seedfire.kit.core.auth.SeedDataScope;
 @ConfigurationProperties(prefix = "seed.auth")
 public class SeedAuthProperties {
 
-    /** 合法全生态应用编码格式（统一带 {@code seed} 前缀且无连字符，如 {@code seedpay} / {@code seedadmin}）。 */
-    public static final Pattern APP_CODE_PATTERN = Pattern.compile("^seed[a-z0-9]+$");
+    /** 合法应用编码格式（开源通用标识，不强制特定品牌前缀，如 {@code seedpay} / {@code billing} / {@code acme-crm}）。 */
+    public static final Pattern APP_CODE_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{1,31}$");
 
     private static final Logger log = LoggerFactory.getLogger(SeedAuthProperties.class);
     private static final Duration MIN_JWKS_CACHE_TTL = Duration.ofMinutes(1);           // JWKS 缓存最小 TTL
@@ -37,7 +38,7 @@ public class SeedAuthProperties {
     private boolean enabled = true;                                     // 总开关；关闭时不装配 Filter、PathGuard 与切面
     private AuthMode mode = AuthMode.GATEWAY;                           // 接入模式（GATEWAY / STANDALONE / DEV_MOCK）
     private String appCode;                                             // 当前服务固定 app_code（必填）
-    private String cLoginUrl = "/hub/login";                            // C 端 401 响应 data.loginUrl
+    private String cLoginUrl = "/login";                                // C 端 401 响应 data.loginUrl（中性默认值，可按生态覆写如 /hub/login）
     private String adminLoginUrl = "/admin/login";                      // B 端 401 响应 data.loginUrl
     private Gateway gateway = new Gateway();                            // GATEWAY 模式配置
     private AdminPermission adminPermission = new AdminPermission();    // B 端远程权限拉取配置
@@ -55,7 +56,7 @@ public class SeedAuthProperties {
         }
         if (this.appCode == null || !APP_CODE_PATTERN.matcher(this.appCode.strip()).matches()) {
             throw new IllegalStateException(
-                    "seed.auth.app-code must match '^seed[a-z0-9]+$' (e.g. 'seedpay', 'seedadmin'), actual: '"
+                    "seed.auth.app-code must match '^[a-z][a-z0-9_-]{1,31}$' (e.g. 'seedpay', 'billing'), actual: '"
                             + this.appCode + "'");
         }
         this.appCode = this.appCode.strip();
@@ -100,6 +101,10 @@ public class SeedAuthProperties {
 
     private void validateGateway() {
         requireHttpUri(this.gateway.getJwksUri(), "seed.auth.gateway.jwks-uri");
+        if (this.gateway.getExpectedIssuer() == null || this.gateway.getExpectedIssuer().isBlank()) {
+            throw new IllegalStateException("seed.auth.gateway.expected-issuer must not be blank");
+        }
+        this.gateway.setExpectedIssuer(this.gateway.getExpectedIssuer().strip());
         requireDurationInRange(
                 this.gateway.getJwksCacheTtl(), MIN_JWKS_CACHE_TTL, MAX_JWKS_CACHE_TTL,
                 "seed.auth.gateway.jwks-cache-ttl");
@@ -231,10 +236,11 @@ public class SeedAuthProperties {
     /** {@code seed.auth.gateway.*} 配置。 */
     public static class Gateway {
 
-        private String jwksUri = "http://seedgate-engine:9090/.well-known/jwks.json";    // SeedGate JWKS 公钥地址
-        private Duration jwksCacheTtl = Duration.ofMinutes(10);                          // JWKS 公钥缓存有效期
-        private Duration jwksRefreshCooldown = Duration.ofSeconds(30);                   // 未知无效 kid 负缓存时长
-        private Duration clockSkew = Duration.ofSeconds(10);                             // JWT 验签允许时钟偏移
+        private String jwksUri = "";                                                       // 网关 JWKS 公钥地址（GATEWAY 模式必填，无硬编码默认）
+        private String expectedIssuer = Ed25519ContextJwtCodec.EXPECTED_ISSUER;            // 期望 JWT 签发者 iss（默认 seed-gate，可按需覆盖）
+        private Duration jwksCacheTtl = Duration.ofMinutes(10);                            // JWKS 公钥缓存有效期
+        private Duration jwksRefreshCooldown = Duration.ofSeconds(30);                     // 未知无效 kid 负缓存与失败退避时长
+        private Duration clockSkew = Duration.ofSeconds(10);                               // JWT 验签允许时钟偏移
 
         public String getJwksUri() {
             return this.jwksUri;
@@ -242,6 +248,14 @@ public class SeedAuthProperties {
 
         public void setJwksUri(String jwksUri) {
             this.jwksUri = jwksUri;
+        }
+
+        public String getExpectedIssuer() {
+            return this.expectedIssuer;
+        }
+
+        public void setExpectedIssuer(String expectedIssuer) {
+            this.expectedIssuer = expectedIssuer;
         }
 
         public Duration getJwksCacheTtl() {
@@ -272,10 +286,10 @@ public class SeedAuthProperties {
     /** {@code seed.auth.admin-permission.*} 配置。 */
     public static class AdminPermission {
 
-        private boolean enabled = true;                                    // 是否启用默认 SeedAdmin 远程权限拉取
-        private String baseUrl = "http://seedadmin-backend:8190";          // SeedAdmin 内网基地址
-        private String appKey = "";                                        // 调用 SeedAdmin /inner/** 的服务标识（X-Seed-Service-Id）
-        private String secretKey = "";                                     // 调用 SeedAdmin /inner/** 的共享密钥
+        private boolean enabled = true;                                    // 是否启用默认远程权限拉取
+        private String baseUrl = "";                                       // 权限中心内网基地址（启用远程拉取时必填，无硬编码默认）
+        private String appKey = "";                                        // 调用权限中心 /inner/** 的服务标识（X-Seed-Service-Id）
+        private String secretKey = "";                                     // 调用权限中心 /inner/** 的共享密钥
         private Duration cacheTtl = Duration.ofSeconds(60);                // sid + appCode 权限缓存 TTL
         private int cacheMaxSize = 10_000;                                 // 本地权限缓存最大条目数
         private Duration timeout = Duration.ofMillis(1500);                // SeedAdmin 权限拉取超时
