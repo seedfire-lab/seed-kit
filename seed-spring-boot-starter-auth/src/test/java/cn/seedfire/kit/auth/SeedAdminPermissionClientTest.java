@@ -190,8 +190,16 @@ class SeedAdminPermissionClientTest {
                 .extracting(ex -> ((SeedAuthException) ex).httpStatus())
                 .isEqualTo(503);
 
-        // 5. Recovery immediately succeeds (proves 5xx/timeout errors were NOT negative-cached)
+        // 5. Oversized response body (> 256 KB) -> 503 AUTH_UNAVAILABLE
         this.simulateTimeout.set(false);
+        this.responseBody.set("{\"code\":\"OK\",\"data\":\"" + "x".repeat(300_000) + "\"}");
+        assertThatThrownBy(() -> client.load("1001", "sess_err", "seedpay"))
+                .isInstanceOf(SeedAuthException.class)
+                .extracting(ex -> ((SeedAuthException) ex).httpStatus())
+                .isEqualTo(503);
+
+        // 6. Recovery immediately succeeds (proves 5xx/timeout/oversized errors were NOT negative-cached)
+        this.responseBody.set(validPermissionEnvelope("1001", "seedpay", true));
         assertThat(client.load("1001", "sess_err", "seedpay").appAuthorized()).isTrue();
     }
 

@@ -95,6 +95,25 @@ class SeedAuthGuardAndModesTest {
                         "seed.auth.admin-permission.enabled=false")
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().hasStackTraceContaining("AdminPermissionProvider"));
+
+        // 5. Unsafe loginUrl (protocol-relative, backslash, javascript:, insecure http:) blocked at startup
+        for (String badUrl : new String[] { "//evil.com/login", "/\\evil.com", "javascript:alert(1)", "http://evil.com/login" }) {
+            contextRunner
+                    .withPropertyValues(
+                            "seed.auth.mode=DEV_MOCK",
+                            "seed.auth.app-code=seedpay",
+                            "seed.auth.c-login-url=" + badUrl)
+                    .run(context -> assertThat(context).hasFailed()
+                            .getFailure().hasStackTraceContaining("seed.auth.c-login-url"));
+        }
+
+        // Valid HTTPS loginUrl is accepted
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay",
+                        "seed.auth.admin-login-url=https://admin.seedfire.cn/admin/login")
+                .run(context -> assertThat(context).hasNotFailed());
     }
 
     @Test
@@ -142,6 +161,14 @@ class SeedAuthGuardAndModesTest {
                 .withUserConfiguration(BadUnproxyablePermissionMethodController.class)
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().hasStackTraceContaining("cannot be intercepted by Spring AOP"));
+
+        // 7. @RequiresPermission / @PermitAuthenticatedAdmin on non-/admin/** endpoints blocked at startup
+        contextRunner
+                .withPropertyValues("seed.auth.mode=DEV_MOCK", "seed.auth.app-code=seedpay")
+                .withUserConfiguration(BadPermissionOnNonAdminDomainController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure()
+                        .hasStackTraceContaining("@RequiresPermission and @PermitAuthenticatedAdmin are only allowed on /admin/** endpoints"));
     }
 
     @Test
@@ -360,6 +387,22 @@ class SeedAuthGuardAndModesTest {
         @PostMapping("/admin/private-op")
         @RequiresPermission("seedpay:order:edit")
         private ApiResponse<Void> privateMethod(@CurrentAdmin SeedAdminPrincipal admin) {
+            return ApiResponse.ok();
+        }
+    }
+
+    @RestController
+    static class BadPermissionOnNonAdminDomainController {
+
+        @PostMapping("/c/wrong-perm")
+        @RequiresPermission("seedpay:order:edit")
+        public ApiResponse<Void> permissionOnUserDomain() {
+            return ApiResponse.ok();
+        }
+
+        @PostMapping("/public/wrong-permit")
+        @PermitAuthenticatedAdmin
+        public ApiResponse<Void> permitOnPublicDomain() {
             return ApiResponse.ok();
         }
     }

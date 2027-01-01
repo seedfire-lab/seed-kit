@@ -104,7 +104,7 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
 
         // 3. 按六类信任域前缀执行对应认证策略
         if (PathNormalizer.matchesPrefix(normalizedPath, "/public")) {
-            handlePublicDomain(request);
+            handlePublicDomain(request, response);
             filterChain.doFilter(request, response);
             return;
         }
@@ -135,9 +135,9 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
 
     // ---------- /public/** 信任域 ----------
 
-    private void handlePublicDomain(HttpServletRequest request) {
+    private void handlePublicDomain(HttpServletRequest request, HttpServletResponse response) {
         SeedActor actor = switch (this.properties.getMode()) {
-            case GATEWAY -> resolveGatewayPublicActor(request);
+            case GATEWAY -> resolveGatewayPublicActor(request, response);
             case STANDALONE -> resolveStandaloneActor(request, TrustDomain.PUBLIC);
             case DEV_MOCK -> resolveDevMockPublicActor(request);
         };
@@ -153,13 +153,16 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
         SeedAuthContext.bindUser(actor, toUserPrincipal(actor));
     }
 
-    private SeedActor resolveGatewayPublicActor(HttpServletRequest request) {
+    private SeedActor resolveGatewayPublicActor(HttpServletRequest request, HttpServletResponse response) {
         var rawContextToken = request.getHeader(SeedAuthHeaders.CONTEXT_HEADER);
         if (rawContextToken == null || rawContextToken.isBlank()) {
             return SeedActor.ANONYMOUS;
         }
         var verifyResult = verifyGatewayToken(rawContextToken, "USER", this.properties.getCLoginUrl(), true);
         if (verifyResult.degradedAnonymous()) {
+            if (verifyResult.expiredHint()) {
+                response.setHeader(SeedAuthHeaders.AUTH_HINT_HEADER, SeedAuthHeaders.AUTH_HINT_EXPIRED);
+            }
             return SeedActor.ANONYMOUS;
         }
         var claims = verifyResult.claims();
@@ -336,6 +339,10 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
                     this.properties.getGateway().getClockSkew());
             return GatewayVerifyResult.verified(claims);
         } catch (SeedContextJwtException ex) {
+            if (degradeAnonymousOnJwksUnavailable && ex.reason() == SeedContextJwtException.Reason.EXPIRED) {
+                log.debug("[SEED_AUTH_PUBLIC_EXPIRED] Expired context JWT on /public request; degrading to anonymous");
+                return GatewayVerifyResult.expiredAnonymous();
+            }
             throw SeedAuthException.unauthorized(authDomain, loginUrl, "Invalid or expired authentication context");
         }
     }
@@ -382,14 +389,19 @@ public final class SeedAuthFilter extends OncePerRequestFilter implements Ordere
 
     private record GatewayVerifyResult(
             SeedContextClaims claims,       // 验签通过的上下文载荷
-            boolean degradedAnonymous       // /public 域 JWKS 不可达时的匿名降级标记
+            boolean degradedAnonymous,      // /public 域降级匿名标记（JWKS 不可达或凭证过期）
+            boolean expiredHint             // 是否需回写 X-Seed-Auth-Hint: expired
     ) {
         static GatewayVerifyResult verified(SeedContextClaims claims) {
-            return new GatewayVerifyResult(claims, false);
+            return new GatewayVerifyResult(claims, false, false);
         }
 
         static GatewayVerifyResult degraded() {
-            return new GatewayVerifyResult(null, true);
+            return new GatewayVerifyResult(null, true, false);
+        }
+
+        static GatewayVerifyResult expiredAnonymous() {
+            return new GatewayVerifyResult(null, true, true);
         }
     }
 }

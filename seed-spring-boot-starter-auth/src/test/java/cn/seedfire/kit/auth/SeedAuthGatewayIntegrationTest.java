@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -55,11 +56,15 @@ import cn.seedfire.kit.core.auth.SeedActor;
 import cn.seedfire.kit.core.auth.SeedContextClaims;
 import cn.seedfire.kit.core.auth.SeedDataScope;
 import cn.seedfire.kit.core.auth.SeedPrincipalType;
+import cn.seedfire.kit.core.crypto.CanonicalRequestSigner;
+import cn.seedfire.kit.core.crypto.SeedSignatureHeaders;
+import cn.seedfire.kit.core.security.SecretValue;
 import cn.seedfire.kit.core.trace.TraceIds;
 import cn.seedfire.kit.web.exception.SeedWebExceptionAutoConfiguration;
 import cn.seedfire.kit.web.response.SeedWebResponseAutoConfiguration;
 import cn.seedfire.kit.web.trace.SeedWebTraceAutoConfiguration;
 import cn.seedfire.kit.web.trace.TraceIdFilter;
+import jakarta.servlet.http.HttpServletRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -125,8 +130,14 @@ class SeedAuthGatewayIntegrationTest {
                 .withUserConfiguration(TestControllersConfig.class)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
+                    var traceFilter = context.getBean(TraceIdFilter.class);
+                    var authFilter = context.getBean(SeedAuthFilter.class);
+                    // Verify deterministic filter order: TraceIdFilter (+10) < SeedAuthFilter (+15) < Inner/Open (+20)
+                    assertThat(traceFilter.getOrder()).isLessThan(authFilter.getOrder());
+                    assertThat(authFilter.getOrder()).isLessThan(AbstractInnerApiSignatureFilter.DEFAULT_FILTER_ORDER);
+
                     MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
-                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class))
+                            .addFilters(traceFilter, authFilter)
                             .build();
 
                     var userToken = signToken(SeedPrincipalType.USER, "01JUSER01", "sess_u1", "seedpay", NOW.plusSeconds(60));
@@ -148,6 +159,18 @@ class SeedAuthGatewayIntegrationTest {
                             .andExpect(status().isOk())
                             .andExpect(jsonPath("$.data.userId").value("01JUSER01"))
                             .andExpect(jsonPath("$.data.optPresent").value(true));
+
+                    // 2b. /public/** with expired USER token degrades to anonymous + X-Seed-Auth-Hint: expired
+                    mockMvc.perform(get("/public/info").header(SeedAuthHeaders.CONTEXT_HEADER, expiredToken))
+                            .andExpect(status().isOk())
+                            .andExpect(header().string(SeedAuthHeaders.AUTH_HINT_HEADER, SeedAuthHeaders.AUTH_HINT_EXPIRED))
+                            .andExpect(jsonPath("$.data.userId").value("anonymous"))
+                            .andExpect(jsonPath("$.data.optPresent").value(false));
+
+                    // 2c. /public/** with wrong audience STILL fails closed with 401 (never degrades tampered/wrong-aud)
+                    mockMvc.perform(get("/public/info").header(SeedAuthHeaders.CONTEXT_HEADER, wrongAudToken))
+                            .andExpect(status().isUnauthorized())
+                            .andExpect(header().doesNotExist(SeedAuthHeaders.AUTH_HINT_HEADER));
 
                     // 3. /public/** rejects ADMIN & OPEN_APP tokens with 401
                     mockMvc.perform(get("/public/info").header(SeedAuthHeaders.CONTEXT_HEADER, adminToken))
@@ -295,6 +318,63 @@ class SeedAuthGatewayIntegrationTest {
                 });
     }
 
+    @Test
+    void abstractInnerApiSignatureFilterVerifiesSignatureBindsActorAndClearsMdc() {
+        var innerSecret = SecretValue.of("inner_secret_seedgate_test_123456");
+        var innerFilter = new AbstractInnerApiSignatureFilter(
+                Duration.ofSeconds(300), 1024 * 1024, null, JSON, FIXED_CLOCK) {
+            @Override
+            protected Optional<VerifiedCredential<String>> resolveCredential(String serviceId) {
+                if ("seedgate".equals(serviceId)) {
+                    return Optional.of(new VerifiedCredential<>(innerSecret, serviceId, serviceId));
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            protected boolean tryAcquireNonce(String nonceScope, String nonce) {
+                return true;
+            }
+        };
+
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay")
+                .withBean(AbstractInnerApiSignatureFilter.class, () -> innerFilter)
+                .withUserConfiguration(TestControllersConfig.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class), innerFilter)
+                            .build();
+
+                    // Missing inner signature -> 401
+                    mockMvc.perform(get("/inner/ping"))
+                            .andExpect(status().isUnauthorized())
+                            .andExpect(jsonPath("$.code").value(CommonErrorCodes.UNAUTHORIZED));
+
+                    // Valid inner signature + X-Seed-Internal-Actor -> 200, binds MDC & caller attribute, clears after
+                    var ts = Long.toString(NOW.getEpochSecond());
+                    var nonce = "01JNONCEINNER0000000000001";
+                    var canonical = CanonicalRequestSigner.INSTANCE.canonicalRequest(
+                            "GET", "/inner/ping", null, ts, nonce, CanonicalRequestSigner.EMPTY_BODY_SHA256);
+                    var signature = CanonicalRequestSigner.INSTANCE.sign(innerSecret, canonical);
+
+                    mockMvc.perform(get("/inner/ping")
+                                    .header(SeedSignatureHeaders.DEFAULT_SERVICE_ID_HEADER, "seedgate")
+                                    .header(SeedSignatureHeaders.DEFAULT_TIMESTAMP_HEADER, ts)
+                                    .header(SeedSignatureHeaders.DEFAULT_NONCE_HEADER, nonce)
+                                    .header(SeedSignatureHeaders.DEFAULT_SIGNATURE_HEADER, signature)
+                                    .header(SeedAuthHeaders.INTERNAL_ACTOR_HEADER, "admin:1001"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data.mdcActor").value("admin:1001"))
+                            .andExpect(jsonPath("$.data.callerService").value("seedgate"));
+
+                    assertThat(MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR)).isNull();
+                });
+    }
+
     private JwksKeyCache buildStubJwksCache() {
         var x = Ed25519ContextJwtCodec.encodeEd25519PublicKey(keyPair.getPublic());
         var jwksJson = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"use\":\"sig\",\"kid\":\"kid-1\",\"x\":\""
@@ -412,12 +492,14 @@ class SeedAuthGatewayIntegrationTest {
     static class InnerPingController {
 
         @GetMapping("/inner/ping")
-        ApiResponse<Map<String, String>> ping() {
+        ApiResponse<Map<String, String>> ping(HttpServletRequest request) {
             var mdcActor = MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR);
             var fallbackActor = SeedAuthContext.currentInternalActor("seedpay");
+            var callerService = request.getAttribute(AbstractInnerApiSignatureFilter.ATTR_CALLER_SERVICE_ID);
             return ApiResponse.ok(Map.of(
                     "mdcActor", mdcActor == null ? "NULL" : mdcActor,
-                    "fallbackActor", fallbackActor == null ? "NULL" : fallbackActor));
+                    "fallbackActor", fallbackActor == null ? "NULL" : fallbackActor,
+                    "callerService", callerService == null ? "NULL" : callerService.toString()));
         }
     }
 }

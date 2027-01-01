@@ -10,7 +10,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.annotation.AnnotatedElementUtils;
@@ -25,6 +28,7 @@ import cn.seedfire.kit.auth.CurrentUser;
 import cn.seedfire.kit.auth.PermitAuthenticatedAdmin;
 import cn.seedfire.kit.auth.RequiresPermission;
 import cn.seedfire.kit.auth.SeedAuthProperties;
+import cn.seedfire.kit.web.signature.AbstractOpenApiSignatureFilter;
 
 /**
  * 启动期信任域路径与权限声明硬护栏（{@link SmartInitializingSingleton}）。
@@ -42,6 +46,7 @@ import cn.seedfire.kit.auth.SeedAuthProperties;
  */
 public final class TrustDomainPathGuard implements SmartInitializingSingleton {
 
+    private static final Logger log = LoggerFactory.getLogger(TrustDomainPathGuard.class);
     private static final Set<RequestMethod> WRITE_METHODS = EnumSet.of(
             RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE);
 
@@ -67,10 +72,13 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         List<String> violations = new ArrayList<>();
         Set<Class<?>> checkedClasses = new HashSet<>();
         Set<Method> checkedMethods = new HashSet<>();
+        boolean hasInnerEndpoints = false;
 
         for (RequestMappingHandlerMapping mapping : mappings.values()) {
             for (Map.Entry<RequestMappingInfo, HandlerMethod> entry : mapping.getHandlerMethods().entrySet()) {
-                validateHandlerMapping(entry.getKey(), entry.getValue(), violations, checkedClasses, checkedMethods);
+                if (validateHandlerMapping(entry.getKey(), entry.getValue(), violations, checkedClasses, checkedMethods)) {
+                    hasInnerEndpoints = true;
+                }
             }
         }
 
@@ -83,15 +91,20 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
             }
             throw new IllegalStateException(messageBuilder.toString());
         }
+
+        if (hasInnerEndpoints && !hasRegisteredSignatureFilter()) {
+            log.warn("[SEED_AUTH_PATH_GUARD] Detected /inner/** endpoints but no AbstractOpenApiSignatureFilter / "
+                    + "AbstractInnerApiSignatureFilter was registered; ensure /inner/** is protected by inner signature verification");
+        }
     }
 
     // ---------- 四项硬校验步骤 ----------
 
-    private void validateHandlerMapping(RequestMappingInfo mappingInfo,
-                                        HandlerMethod handlerMethod,
-                                        List<String> violations,
-                                        Set<Class<?>> checkedClasses,
-                                        Set<Method> checkedMethods) {
+    private boolean validateHandlerMapping(RequestMappingInfo mappingInfo,
+                                           HandlerMethod handlerMethod,
+                                           List<String> violations,
+                                           Set<Class<?>> checkedClasses,
+                                           Set<Method> checkedMethods) {
         Class<?> beanType = ClassUtils.getUserClass(handlerMethod.getBeanType());
         Method method = handlerMethod.getMethod();
         var endpointName = beanType.getSimpleName() + "#" + method.getName();
@@ -109,10 +122,10 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
             validatePermissionProxyability(beanType, method, endpointName, violations);
         }
 
-        boolean hasPermissionOrPermit = classPermission != null
-                || methodPermission != null
-                || AnnotatedElementUtils.hasAnnotation(method, PermitAuthenticatedAdmin.class);
+        boolean hasPermitAuthenticatedAdmin = AnnotatedElementUtils.hasAnnotation(method, PermitAuthenticatedAdmin.class);
+        boolean hasPermissionOrPermit = classPermission != null || methodPermission != null || hasPermitAuthenticatedAdmin;
         boolean isWriteEndpoint = isWriteEndpoint(mappingInfo.getMethodsCondition().getMethods());
+        boolean matchedInner = false;
 
         Set<String> patterns = mappingInfo.getPatternValues();
         for (String pattern : patterns) {
@@ -128,15 +141,41 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
                 continue;
             }
 
+            boolean isAdminDomain = PathNormalizer.matchesPrefix(normalizedPattern, "/admin");
+            if (PathNormalizer.matchesPrefix(normalizedPattern, "/inner")) {
+                matchedInner = true;
+            }
+
             // 规则 2：/admin/** 写接口必须声明 @RequiresPermission 或 @PermitAuthenticatedAdmin
-            if (PathNormalizer.matchesPrefix(normalizedPattern, "/admin") && isWriteEndpoint && !hasPermissionOrPermit) {
+            if (isAdminDomain && isWriteEndpoint && !hasPermissionOrPermit) {
                 violations.add("Admin write endpoint " + endpointName + " (" + normalizedPattern
                         + ") must declare @RequiresPermission or @PermitAuthenticatedAdmin");
+            }
+
+            // 规则 3b：禁止在非 /admin/** 域误标 @RequiresPermission 或 @PermitAuthenticatedAdmin
+            if (!isAdminDomain && hasPermissionOrPermit) {
+                violations.add("Cross-domain misuse on " + endpointName + " (" + normalizedPattern
+                        + "): @RequiresPermission and @PermitAuthenticatedAdmin are only allowed on /admin/** endpoints");
             }
 
             // 规则 4：禁止跨信任域参数注解误用
             validateParameterAnnotations(handlerMethod, normalizedPattern, endpointName, violations);
         }
+        return matchedInner;
+    }
+
+    private boolean hasRegisteredSignatureFilter() {
+        if (!this.applicationContext.getBeansOfType(AbstractOpenApiSignatureFilter.class, false, false).isEmpty()) {
+            return true;
+        }
+        Map<String, FilterRegistrationBean> registrations =
+                this.applicationContext.getBeansOfType(FilterRegistrationBean.class, false, false);
+        for (FilterRegistrationBean<?> registration : registrations.values()) {
+            if (registration.getFilter() instanceof AbstractOpenApiSignatureFilter<?>) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void validatePermissionAnnotation(RequiresPermission annotation,

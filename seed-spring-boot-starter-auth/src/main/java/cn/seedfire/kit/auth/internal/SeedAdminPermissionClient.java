@@ -57,6 +57,7 @@ public final class SeedAdminPermissionClient implements AdminPermissionProvider 
     private static final Logger log = LoggerFactory.getLogger(SeedAdminPermissionClient.class);
     private static final Pattern ADMIN_ID_PATTERN = Pattern.compile("^[0-9]{1,20}$");    // 防路径注入的纯数字管理员 ID 格式
     private static final Duration MAX_CONNECT_TIMEOUT = Duration.ofSeconds(1);           // 连接超时上限（1s）
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;                            // 权限响应体最大读取上限（256 KB）
 
     private final String baseUrl;                                                        // SeedAdmin 内网基地址（无尾斜杠）
     private final String adminLoginUrl;                                                  // 401 登录跳转指引地址
@@ -192,7 +193,12 @@ public final class SeedAdminPermissionClient implements AdminPermissionProvider 
             throw SeedAuthException.authUnavailable("Permission service returned HTTP " + statusCode, null);
         }
 
-        byte[] bodyBytes = response.getBody().readAllBytes();
+        byte[] bodyBytes = response.getBody().readNBytes(MAX_RESPONSE_BYTES + 1);
+        if (bodyBytes.length > MAX_RESPONSE_BYTES) {
+            log.error("[SEED_AUTH_PERM_TOO_LARGE] traceId={} adminId={} appCode={} exceeded {} bytes",
+                    traceId, expectedAdminId, expectedAppCode, MAX_RESPONSE_BYTES);
+            throw SeedAuthException.authUnavailable("Permission service response exceeds size limit", null);
+        }
         var rawJson = new String(bodyBytes, StandardCharsets.UTF_8);
         return parseAndValidateEnvelope(rawJson, expectedAdminId, expectedAppCode, traceId);
     }

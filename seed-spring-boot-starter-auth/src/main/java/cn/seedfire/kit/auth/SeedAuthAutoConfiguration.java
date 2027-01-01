@@ -49,7 +49,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>装配顺序与设计要点：
  * <ul>
  *   <li>严格排在 {@link SeedWebTraceAutoConfiguration} 与 {@link SeedWebExceptionAutoConfiguration} 之后；</li>
- *   <li>{@link SeedAuthFilter} 顺序动态取 {@code seedWebTraceProperties.getFilterOrder() + 10}（默认 {@code HIGHEST_PRECEDENCE + 20}）；</li>
+ *   <li>{@link SeedAuthFilter} 顺序动态取 {@code seedWebTraceProperties.getFilterOrder() + 5}（默认 {@code HIGHEST_PRECEDENCE + 15}），
+ *       稳定排在 {@code TraceIdFilter}（{@code +10}）之后、业务签名过滤器（{@code +20}）之前；</li>
  *   <li>{@link RequiresPermission} 切面基于零 AspectJ 原生 Spring AOP（{@code ROLE_INFRASTRUCTURE}），
  *       顺序 {@link #PERMISSION_ADVISOR_ORDER}（{@code LOWEST_PRECEDENCE - 200}），排在 {@code @LogMethod} / {@code @Locked} / {@code @Transactional} 之前；</li>
  *   <li>启动期严格 fail-fast：校验 {@code seed.auth.*} 配置、{@code prod/production} 禁 {@code DEV_MOCK}、
@@ -164,7 +165,7 @@ public class SeedAuthAutoConfiguration {
                 permissionProvider,
                 errorWriter,
                 clockProvider.getIfAvailable(Clock::systemUTC),
-                traceOrder + 10);
+                traceOrder + 5);
     }
 
     @Bean

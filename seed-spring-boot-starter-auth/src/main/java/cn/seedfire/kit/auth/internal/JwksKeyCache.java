@@ -45,7 +45,7 @@ public final class JwksKeyCache {
             new ConcurrentHashMap<>();                                        // 无效 kid 负缓存（kid -> expiresAt）
 
     private volatile KeySnapshot snapshot;                                    // 当前有效公钥快照（失败保活）
-    private volatile Instant staleRetryAfter = Instant.EPOCH;                 // 刷新失败后保活旧钥的退避截止时间
+    private volatile Instant nextRefreshAllowedAt = Instant.EPOCH;            // 刷新失败后的全局退避截止时间（覆盖冷启动与旧钥保活）
 
     public JwksKeyCache(String jwksUri,
                         Duration cacheTtl,
@@ -102,7 +102,7 @@ public final class JwksKeyCache {
         var now = this.clock.instant();
         var current = this.snapshot;
 
-        // 1. 快速路径：未过期快照或失败退避期内保活旧钥直接命中
+        // 1. 快速路径：未过期快照、负缓存或失败退避期内直接短路（避免冷启动或未知 kid 串行阻塞）
         var fastResult = resolveFromCacheFast(current, keyId, now);
         if (fastResult != null) {
             return fastResult;
@@ -130,9 +130,8 @@ public final class JwksKeyCache {
                 return KeyResolution.UNKNOWN_KID;
             }
 
-            // 刷新失败保活：设置退避窗口避免后续请求反复阻塞，旧快照仍含目标 kid 时继续服务
+            // 刷新失败：全局退避窗口已在 refreshInternal 中写入，旧快照仍含目标 kid 时继续保活服务
             if (current != null) {
-                this.staleRetryAfter = now.plus(this.unknownKidNegativeTtl);
                 var staleKey = current.keys().get(keyId);
                 if (staleKey != null) {
                     return KeyResolution.found(staleKey);
@@ -145,20 +144,26 @@ public final class JwksKeyCache {
     }
 
     private KeyResolution resolveFromCacheFast(KeySnapshot current, String keyId, Instant now) {
+        boolean withinFailureBackoff = now.isBefore(this.nextRefreshAllowedAt);
         if (current == null) {
-            return null;
+            return withinFailureBackoff ? KeyResolution.UNAVAILABLE : null;
         }
+
         boolean fresh = now.isBefore(current.expiresAt());
-        boolean withinStaleBackoff = now.isBefore(this.staleRetryAfter);
-        if (!fresh && !withinStaleBackoff) {
-            return null;
+        if (fresh) {
+            var cachedKey = current.keys().get(keyId);
+            if (cachedKey != null) {
+                return KeyResolution.found(cachedKey);
+            }
+            if (isNegativelyCached(keyId, now)) {
+                return KeyResolution.UNKNOWN_KID;
+            }
+            return withinFailureBackoff ? KeyResolution.UNAVAILABLE : null;
         }
-        var cachedKey = current.keys().get(keyId);
-        if (cachedKey != null) {
-            return KeyResolution.found(cachedKey);
-        }
-        if (fresh && isNegativelyCached(keyId, now)) {
-            return KeyResolution.UNKNOWN_KID;
+
+        if (withinFailureBackoff) {
+            var staleKey = current.keys().get(keyId);
+            return staleKey != null ? KeyResolution.found(staleKey) : KeyResolution.UNAVAILABLE;
         }
         return null;
     }
@@ -184,15 +189,17 @@ public final class JwksKeyCache {
                     .body(String.class);
             Map<String, PublicKey> parsedKeys = parseJwks(body);
             if (parsedKeys.isEmpty()) {
+                this.nextRefreshAllowedAt = now.plus(this.unknownKidNegativeTtl);
                 log.warn("[SEED_AUTH_JWKS] Fetched JWKS from {} contained no usable Ed25519 keys; keeping previous keys",
                         this.jwksUri);
                 return false;
             }
             this.snapshot = new KeySnapshot(parsedKeys, now.plus(this.cacheTtl));
-            this.staleRetryAfter = Instant.EPOCH;
+            this.nextRefreshAllowedAt = Instant.EPOCH;
             evictExpiredNegativeEntries(now);
             return true;
         } catch (RuntimeException ex) {
+            this.nextRefreshAllowedAt = now.plus(this.unknownKidNegativeTtl);
             log.warn("[SEED_AUTH_JWKS] Failed to refresh JWKS from {} (existing keys preserved): {}",
                     this.jwksUri, ex.getMessage());
             return false;

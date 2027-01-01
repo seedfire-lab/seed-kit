@@ -60,12 +60,8 @@ public class SeedAuthProperties {
         }
         this.appCode = this.appCode.strip();
 
-        if (this.cLoginUrl == null || this.cLoginUrl.isBlank()) {
-            throw new IllegalStateException("seed.auth.c-login-url must not be blank");
-        }
-        if (this.adminLoginUrl == null || this.adminLoginUrl.isBlank()) {
-            throw new IllegalStateException("seed.auth.admin-login-url must not be blank");
-        }
+        this.cLoginUrl = validateLoginUrl(this.cLoginUrl, "seed.auth.c-login-url");
+        this.adminLoginUrl = validateLoginUrl(this.adminLoginUrl, "seed.auth.admin-login-url");
 
         if (this.mode == AuthMode.DEV_MOCK) {
             validateDevMock(environment);
@@ -134,6 +130,65 @@ public class SeedAuthProperties {
         requireDurationInRange(
                 this.adminPermission.getTimeout(), MIN_HTTP_TIMEOUT, MAX_HTTP_TIMEOUT,
                 "seed.auth.admin-permission.timeout");
+    }
+
+    private static String validateLoginUrl(String rawUrl, String propertyName) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            throw new IllegalStateException(propertyName + " must not be blank");
+        }
+        for (int i = 0; i < rawUrl.length(); i++) {
+            char ch = rawUrl.charAt(i);
+            if (ch <= 0x1F || ch == 0x7F) {
+                throw new IllegalStateException(propertyName + " must not contain control characters");
+            }
+        }
+        var trimmed = rawUrl.strip();
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isWhitespace(trimmed.charAt(i))) {
+                throw new IllegalStateException(propertyName + " must not contain whitespace: " + rawUrl);
+            }
+        }
+        if (trimmed.startsWith("/")) {
+            if (trimmed.length() >= 2 && (trimmed.charAt(1) == '/' || trimmed.charAt(1) == '\\')) {
+                throw new IllegalStateException(
+                        propertyName + " must be a single-slash relative path or HTTPS URL, actual: " + rawUrl);
+            }
+            int pathEnd = findQueryOrFragmentStart(trimmed);
+            int backslashIdx = trimmed.indexOf('\\');
+            if (backslashIdx >= 0 && backslashIdx < pathEnd) {
+                throw new IllegalStateException(propertyName + " must not contain backslash in path: " + rawUrl);
+            }
+            return trimmed;
+        }
+        int pathEnd = findQueryOrFragmentStart(trimmed);
+        int backslashIdx = trimmed.indexOf('\\');
+        if (backslashIdx >= 0 && backslashIdx < pathEnd) {
+            throw new IllegalStateException(propertyName + " must not contain backslash: " + rawUrl);
+        }
+        try {
+            var uri = URI.create(trimmed);
+            var scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"https".equals(scheme) || uri.getHost() == null || uri.getRawUserInfo() != null
+                    || (uri.getRawAuthority() != null && uri.getRawAuthority().indexOf('@') >= 0)) {
+                throw new IllegalStateException(
+                        propertyName + " must be a relative path starting with '/' or a valid HTTPS URL, actual: "
+                                + rawUrl);
+            }
+            return trimmed;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalStateException(
+                    propertyName + " must be a relative path starting with '/' or a valid HTTPS URL, actual: "
+                            + rawUrl, ex);
+        }
+    }
+
+    private static int findQueryOrFragmentStart(String url) {
+        int queryIdx = url.indexOf('?');
+        int fragmentIdx = url.indexOf('#');
+        if (queryIdx < 0) {
+            return fragmentIdx < 0 ? url.length() : fragmentIdx;
+        }
+        return (fragmentIdx < 0 || queryIdx < fragmentIdx) ? queryIdx : fragmentIdx;
     }
 
     private static void requireHttpUri(String rawUri, String propertyName) {

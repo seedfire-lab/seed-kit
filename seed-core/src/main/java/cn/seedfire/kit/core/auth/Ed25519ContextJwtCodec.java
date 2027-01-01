@@ -46,6 +46,9 @@ public final class Ed25519ContextJwtCodec {
     /** 默认验签时钟偏移容忍窗口（±10 秒）。 */
     public static final Duration DEFAULT_CLOCK_SKEW = Duration.ofSeconds(10);
 
+    /** 允许签发/验签的上下文 JWT 最大生命周期上限（5 分钟，防网关误配签出长青令牌）。 */
+    public static final Duration MAX_TOKEN_TTL = Duration.ofMinutes(5);
+
     /** 允许签发/验签的最大 JWT 字符串长度（8 KB）。 */
     public static final int MAX_TOKEN_LENGTH = 8192;
 
@@ -326,6 +329,11 @@ public final class Ed25519ContextJwtCodec {
         var expiresAt = requireEpochSecondClaim(payloadMap, "exp");
         if (!expiresAt.isAfter(issuedAt)) {
             throw new SeedContextJwtException(Reason.INVALID_CLAIMS, "JWT exp must be after iat");
+        }
+        if (Duration.between(issuedAt, expiresAt).compareTo(MAX_TOKEN_TTL) > 0) {
+            throw new SeedContextJwtException(
+                    Reason.INVALID_CLAIMS,
+                    "JWT lifetime exceeds maximum allowed duration (" + MAX_TOKEN_TTL + ")");
         }
         if (issuedAt.isAfter(now.plus(clockSkew))) {
             throw new SeedContextJwtException(Reason.INVALID_CLAIMS, "JWT iat is in the future beyond clock skew");

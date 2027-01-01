@@ -278,7 +278,11 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
 
 - **轻量零重依赖**：基于纯 JDK 17+ `Ed25519`（`Ed25519ContextJwtCodec`）与 Spring 原生 `MethodInterceptor` 实现，构建期通过 `maven-enforcer-plugin` 强制禁止引入 `aspectjweaver`、`spring-security`、`nimbus-jose-jwt`/`jjwt` 与 `archunit`。
 - **三模式平滑切换**：业务代码只依赖 `@CurrentUser`（支持 `required=false` 与 `Optional<SeedUserPrincipal>`）、`@CurrentAdmin`、`@RequiresPermission`（类+方法 AND 合并，`ALL`/`ANY`）、`@PermitAuthenticatedAdmin` 与 `SeedAuthContext`，在 `GATEWAY`（生态组网，JWKS 容错缓存 + 密钥轮换零抖动）、`STANDALONE`（宿主注册 `StandalonePrincipalResolver` + `AdminPermissionProvider`）与 `DEV_MOCK`（`prod`/`production` profile 自动阻断启动，默认关闭头覆盖）之间零代码改动切换。
-- **Fail-Closed 硬护栏**：启动期 `TrustDomainPathGuard` 执行四项强校验（六类前缀白名单、`/admin/**` 写接口权限声明、`<app_code>:<resource>:<action>` 三段式权限码格式、跨信任域参数注解防误用）；运行期 `SeedAuthFilter` 拦截路径穿越/编码分隔符/矩阵参数并对越界路径返回标准 JSON `404 NOT_FOUND`，Filter 与 MVC/AOP 层共享 `SeedApiErrorRenderer` 统一输出含 `traceId` 的 5 字段 `ApiResponse`。
+- **Fail-Closed 硬护栏**：启动期 `TrustDomainPathGuard` 执行强校验（六类前缀白名单、`/admin/**` 写接口权限声明、禁止非 `/admin/**` 误标 `@RequiresPermission`/`@PermitAuthenticatedAdmin`、`<app_code>:<resource>:<action>` 三段式权限码格式、跨信任域参数注解防误用，以及检测到 `/inner/**` 端点却未注册签名过滤器时的 `WARN` 提示）；运行期 `SeedAuthFilter`（顺序 `TraceIdFilter + 5`，稳定排在业务签名过滤器 `+20` 之前）拦截路径穿越/编码分隔符/矩阵参数并对越界路径返回标准 JSON `404 NOT_FOUND`，`/public/**` 遇到过期上下文 JWT 时降级匿名并回写 `X-Seed-Auth-Hint: expired`。
+- **内网 `/inner/**` 极薄验签基类**：提供 `AbstractInnerApiSignatureFilter`（固定 `SeedSignatureHeaders.INNER_DEFAULTS`、默认 `/inner` 前缀、验签通过后自动写入调用方属性 `ATTR_CALLER_SERVICE_ID` 与 `X-Seed-Internal-Actor` MDC 并在 `finally` 强制清理），业务仅需实现凭证查找与 Nonce 去重即可接入。
+- **使用说明与容器适配提示**：
+  - `DEV_MOCK` 模式下 `/public/**` 默认模拟游客匿名态（便于测试 `@CurrentUser(required = false)` 为 `null` 的分支）；如需模拟已登录用户，可开启 `allow-header-override: true` 并传 `X-Seed-Mock-User`；
+  - 若宿主服务使用 **Jetty** 等非 Tomcat 容器（如 `SeedAdmin`），因 `starter-auth → starter-web → spring-boot-starter-webmvc` 会传递引入 `spring-boot-starter-tomcat`，请在宿主 `pom.xml` 中显式排除 `spring-boot-starter-tomcat`。
 
 ```java
 @RestController

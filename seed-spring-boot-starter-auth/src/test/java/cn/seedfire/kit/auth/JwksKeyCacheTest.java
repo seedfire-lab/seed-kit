@@ -108,8 +108,10 @@ class JwksKeyCacheTest {
         assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
         assertThat(fetchCount.get()).isEqualTo(fetchesBeforeFailure + 1);
 
-        // Requesting an uncached kid while JWKS is down returns UNAVAILABLE
+        // Requesting an uncached kid while JWKS is down returns UNAVAILABLE WITHOUT triggering extra HTTP calls
         assertThat(cache.resolveKey("kid-3").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+        assertThat(cache.resolveKey("kid-unknown-4").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+        assertThat(fetchCount.get()).isEqualTo(fetchesBeforeFailure + 1);
 
         // After backoff expires and JWKS recovers, cache refreshes cleanly again
         clock.advance(Duration.ofSeconds(31));
@@ -117,6 +119,52 @@ class JwksKeyCacheTest {
         int fetchesBeforeRecovery = fetchCount.get();
         assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
         assertThat(fetchCount.get()).isEqualTo(fetchesBeforeRecovery + 1);
+    }
+
+    @Test
+    void enforcesGlobalFailureBackoffOnColdStartWhenSnapshotIsNull() {
+        var failJwks = new AtomicBoolean(true);
+        var fetchCount = new AtomicInteger(0);
+
+        RestClient stubClient = RestClient.builder()
+                .requestFactory((uri, method) -> new MockClientHttpRequest(method, uri) {
+                    @Override
+                    protected ClientHttpResponse executeInternal() {
+                        fetchCount.incrementAndGet();
+                        if (failJwks.get()) {
+                            return new MockClientHttpResponse(new byte[0], HttpStatus.SERVICE_UNAVAILABLE);
+                        }
+                        var response = new MockClientHttpResponse(
+                                jwksJson("kid-1", keyPair1).getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+                        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+                        return response;
+                    }
+                })
+                .build();
+
+        var clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
+        var cache = new JwksKeyCache(
+                "http://seedgate-engine:9090/.well-known/jwks.json",
+                Duration.ofMinutes(10),
+                Duration.ofSeconds(30),
+                stubClient,
+                null,
+                clock);
+
+        // First cold-start failure triggers 1 HTTP call and opens 30s global failure backoff
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+        assertThat(fetchCount.get()).isEqualTo(1);
+
+        // Subsequent lookups (same or unknown kid) within backoff immediately return UNAVAILABLE with 0 extra fetches
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+        assertThat(cache.resolveKey("kid-random").status()).isEqualTo(JwksKeyCache.Status.UNAVAILABLE);
+        assertThat(fetchCount.get()).isEqualTo(1);
+
+        // After 31s backoff expires and JWKS recovers, next call succeeds
+        clock.advance(Duration.ofSeconds(31));
+        failJwks.set(false);
+        assertThat(cache.resolveKey("kid-1").status()).isEqualTo(JwksKeyCache.Status.FOUND);
+        assertThat(fetchCount.get()).isEqualTo(2);
     }
 
     @Test

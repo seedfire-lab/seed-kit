@@ -133,6 +133,17 @@ class Ed25519ContextJwtCodecTest {
                 .isInstanceOf(SeedContextJwtException.class)
                 .extracting(ex -> ((SeedContextJwtException) ex).reason())
                 .isEqualTo(Reason.INVALID_ISSUER);
+
+        // Excessive lifetime (> MAX_TOKEN_TTL = 5m) -> INVALID_CLAIMS
+        var longLivedClaims = new SeedContextClaims(
+                Ed25519ContextJwtCodec.EXPECTED_ISSUER, "seedpay", "jti-long", SeedPrincipalType.USER,
+                "u1", "sess_1", Set.of(), null, NOW, NOW.plus(Duration.ofMinutes(10)));
+        var longLivedToken = Ed25519ContextJwtCodec.sign(longLivedClaims, "kid-1", keyPair1.getPrivate());
+        assertThatThrownBy(() -> Ed25519ContextJwtCodec.verify(
+                longLivedToken, keyPair1.getPublic(), "seedpay", FIXED_CLOCK, Duration.ofSeconds(10)))
+                .isInstanceOf(SeedContextJwtException.class)
+                .extracting(ex -> ((SeedContextJwtException) ex).reason())
+                .isEqualTo(Reason.INVALID_CLAIMS);
     }
 
     @Test
