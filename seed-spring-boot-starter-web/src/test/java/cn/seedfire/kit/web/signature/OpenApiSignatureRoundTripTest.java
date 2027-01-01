@@ -455,6 +455,42 @@ class OpenApiSignatureRoundTripTest {
     }
 
     @Test
+    void interceptorPropagatesOptionalInternalActorHeaderAndOmitsNullOrBlank() {
+        AtomicReference<HttpHeaders> captured = new AtomicReference<>();
+        AtomicReference<String> actorRef = new AtomicReference<>("admin:1001");
+
+        RestClient innerClient = RestClient.builder()
+                .requestInterceptor(new SeedSignatureClientHttpRequestInterceptor(
+                        "seedpay", () -> SECRET_KEY, SeedSignatureHeaders.INNER_DEFAULTS, FIXED_CLOCK, actorRef::get))
+                .requestFactory((uri, method) -> new MockClientHttpRequest(method, uri) {
+                    @Override
+                    protected ClientHttpResponse executeInternal() {
+                        captured.set(HttpHeaders.copyOf(getHeaders()));
+                        return new MockClientHttpResponse("ok".getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+                    }
+                })
+                .build();
+
+        // 1. Authenticated actor written to X-Seed-Internal-Actor, service id to X-Seed-Service-Id
+        innerClient.get().uri("http://seedadmin-backend:8190/inner/admins/1001/permissions?app=seedpay")
+                .retrieve().body(String.class);
+        assertThat(captured.get().getFirst(SeedSignatureHeaders.DEFAULT_SERVICE_ID_HEADER)).isEqualTo("seedpay");
+        assertThat(captured.get().getFirst(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER)).isEqualTo("admin:1001");
+
+        // 2. Null actor omits X-Seed-Internal-Actor completely
+        actorRef.set(null);
+        innerClient.get().uri("http://seedadmin-backend:8190/inner/ping").retrieve().body(String.class);
+        assertThat(captured.get().containsHeader(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER)).isFalse();
+
+        // 3. Explicit header on request is preserved (not overwritten)
+        actorRef.set("system:seedpay");
+        innerClient.get().uri("http://seedadmin-backend:8190/inner/ping")
+                .header(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER, "user:01JTEST")
+                .retrieve().body(String.class);
+        assertThat(captured.get().getFirst(SeedSignatureHeaders.INTERNAL_ACTOR_HEADER)).isEqualTo("user:01JTEST");
+    }
+
+    @Test
     void cachedBodyRequestSupportsMultipleReadsEncodingAndFastContentLengthReject() throws IOException {
         // 1. Multiple reads & defensive copy & stream state
         MockHttpServletRequest raw = new MockHttpServletRequest();

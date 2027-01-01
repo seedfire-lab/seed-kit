@@ -20,6 +20,13 @@ public final class CommonErrorCodes {
     /** 已认证但无权执行当前操作。 */
     public static final String FORBIDDEN = "FORBIDDEN";
 
+    /**
+     * 已认证但无当前应用（{@code appCode}）的访问权限（对应 HTTP 403）。
+     *
+     * @since 0.5.3
+     */
+    public static final String APP_FORBIDDEN = "APP_FORBIDDEN";
+
     /** 请求的资源或接口路径不存在。 */
     public static final String NOT_FOUND = "NOT_FOUND";
 
@@ -49,6 +56,13 @@ public final class CommonErrorCodes {
 
     /** 依赖的下游服务、缓存或存储暂时不可用。 */
     public static final String SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE";
+
+    /**
+     * 认证中心、权限中心或网关密钥服务暂时不可用（fail-closed，对应 HTTP 503）。
+     *
+     * @since 0.5.3
+     */
+    public static final String AUTH_UNAVAILABLE = "AUTH_UNAVAILABLE";
 
     /** 未预期系统内部异常。 */
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";

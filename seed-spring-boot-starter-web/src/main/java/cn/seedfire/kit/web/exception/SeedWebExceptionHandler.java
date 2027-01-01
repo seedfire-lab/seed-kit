@@ -7,7 +7,6 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.MessageSourceResolvable;
@@ -38,7 +37,6 @@ import cn.seedfire.kit.core.api.ApiResponse;
 import cn.seedfire.kit.core.api.CommonErrorCodes;
 import cn.seedfire.kit.core.api.SeedApiException;
 import cn.seedfire.kit.core.crypto.CryptoException;
-import cn.seedfire.kit.core.trace.TraceIds;
 
 /**
  * Servlet（Spring MVC）全生态兜底全局异常处理器。
@@ -64,36 +62,26 @@ public class SeedWebExceptionHandler {
     private static final String DEFAULT_VALIDATION_MESSAGE = "Validation failed";    // 默认参数校验失败文案
 
     private final SeedWebExceptionProperties properties;                          // 全局异常处理配置属性
+    private final SeedApiErrorRenderer errorRenderer;                             // 统一 SeedApiException 渲染器
     private final ConstraintViolationExtractor constraintViolationExtractor;      // 可选 Bean Validation 约束违例提取器
 
     public SeedWebExceptionHandler(SeedWebExceptionProperties properties,
                                    ObjectProvider<ConstraintViolationExtractor> extractorProvider) {
+        this(properties, new SeedApiErrorRenderer(properties), extractorProvider);
+    }
+
+    public SeedWebExceptionHandler(SeedWebExceptionProperties properties,
+                                   SeedApiErrorRenderer errorRenderer,
+                                   ObjectProvider<ConstraintViolationExtractor> extractorProvider) {
         this.properties = properties;
+        this.errorRenderer = errorRenderer == null ? new SeedApiErrorRenderer(properties) : errorRenderer;
         this.constraintViolationExtractor = extractorProvider == null ? null : extractorProvider.getIfAvailable();
     }
 
     @ExceptionHandler(SeedApiException.class)
     public ResponseEntity<ApiResponse<Object>> handleSeedApiException(SeedApiException ex,
                                                                       HttpServletRequest request) {
-        return renderSeedApiException(ex, request, this.properties);
-    }
-
-    static ResponseEntity<ApiResponse<Object>> renderSeedApiException(SeedApiException ex,
-                                                                      HttpServletRequest request,
-                                                                      SeedWebExceptionProperties properties) {
-        var traceId = resolveTraceId(request);
-        if (ex.isServerError()) {
-            log.error("[API_ERR] traceId={} status={} code={} message={}",
-                    traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage(), ex);
-        } else {
-            log.warn("[API_WARN] traceId={} status={} code={} message={}",
-                    traceId, ex.httpStatus(), ex.errorCode(), ex.getMessage());
-        }
-        var message = (ex.getMessage() == null || ex.getMessage().isBlank())
-                ? (ex.isServerError() ? properties.getDefaultInternalErrorMessage() : ex.errorCode())
-                : ex.getMessage();
-        Object data = ex.isServerError() ? null : ex.detail();
-        return jsonResponse(HttpStatusCode.valueOf(ex.httpStatus()), ex.errorCode(), message, data, traceId);
+        return this.errorRenderer.renderResponseEntity(ex, request);
     }
 
     @ExceptionHandler({ MethodArgumentNotValidException.class, BindException.class })
@@ -259,17 +247,7 @@ public class SeedWebExceptionHandler {
     }
 
     private static String resolveTraceId(HttpServletRequest request) {
-        var fromMdc = TraceIds.sanitizeOrNull(MDC.get(TraceIds.MDC_TRACE_ID));
-        if (fromMdc != null) {
-            return fromMdc;
-        }
-        if (request != null) {
-            Object traceAttr = request.getAttribute(TraceIds.MDC_TRACE_ID);
-            if (traceAttr instanceof String attrValue) {
-                return TraceIds.sanitizeOrNull(attrValue);
-            }
-        }
-        return null;
+        return SeedApiErrorRenderer.resolveTraceId(request);
     }
 
     private static boolean isQuietClientStatus(int statusValue) {

@@ -26,6 +26,8 @@ public final class SessionCookieSupport {
             Pattern.compile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$");                                    // RFC 6265 Cookie 名称字符集
     private static final Pattern COOKIE_VALUE_PATTERN =
             Pattern.compile("^[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]*$");              // RFC 6265 cookie-octet 字符集
+    private static final Pattern COOKIE_DOMAIN_PATTERN =
+            Pattern.compile("^\\.?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"); // 合法 Cookie Domain 主机名格式
 
     private SessionCookieSupport() {
     }
@@ -35,7 +37,8 @@ public final class SessionCookieSupport {
             String name,          // Cookie 名称（须符合 RFC 6265 token 字符集）
             boolean secure,       // 是否仅限 HTTPS 传输
             String sameSite,      // Strict / Lax / None（空白默认 Lax；None 要求 secure=true）
-            String contextPath    // 应用上下文子路径（自动经 resolveCookiePath 归一化）
+            String contextPath,   // 应用上下文子路径（自动经 resolveCookiePath 归一化）
+            String domain         // 可选作用域（null 表示 Host-Only；如 ".seedfire.cn"）
     ) {
         public CookieSpec {
             if (name == null || name.isBlank()) {
@@ -51,11 +54,57 @@ public final class SessionCookieSupport {
                 throw new IllegalArgumentException("SameSite=None requires secure=true");
             }
             contextPath = resolveCookiePath(contextPath);
+            domain = normalizeDomain(domain);
+
+            // RFC 6265bis Cookie 前缀不变量强护栏
+            if (name.startsWith("__Host-")) {
+                if (!secure || !"/".equals(contextPath) || domain != null) {
+                    throw new IllegalArgumentException(
+                            "__Host- cookie requires secure=true, path=\"/\", and domain=null: " + name);
+                }
+            } else if (name.startsWith("__Secure-") && !secure) {
+                throw new IllegalArgumentException("__Secure- cookie requires secure=true: " + name);
+            }
+        }
+
+        /** 保留 4 参向后兼容构造器（{@code domain = null}，Host-Only）。 */
+        public CookieSpec(String name, boolean secure, String sameSite, String contextPath) {
+            this(name, secure, sameSite, contextPath, null);
         }
 
         /** 快捷构造 {@code SameSite=Lax} 的会话 Cookie 规格。 */
         public static CookieSpec lax(String name, boolean secure, String contextPath) {
-            return new CookieSpec(name, secure, "Lax", contextPath);
+            return new CookieSpec(name, secure, "Lax", contextPath, null);
+        }
+
+        /**
+         * 快捷构造 {@code SameSite=Lax} + Host-Only Cookie 规格（B 端 {@code __Host-seed-admin-token} 标准工厂）。
+         *
+         * @since 0.5.3
+         */
+        public static CookieSpec hostLax(String name) {
+            return new CookieSpec(name, true, "Lax", "/", null);
+        }
+
+        /**
+         * 快捷构造 {@code SameSite=Strict} + Host-Only Cookie 规格（适用于无跨站顶层导航需求的高敏场景）。
+         *
+         * @since 0.5.3
+         */
+        public static CookieSpec hostStrict(String name) {
+            return new CookieSpec(name, true, "Strict", "/", null);
+        }
+
+        /**
+         * 快捷构造 {@code SameSite=Lax} + 跨子域 Cookie 规格（适用于 {@code SeedAuth} 跨子域 C 端会话）。
+         *
+         * @since 0.5.3
+         */
+        public static CookieSpec crossSubdomainLax(String name, boolean secure, String domain) {
+            if (domain == null || domain.isBlank()) {
+                throw new IllegalArgumentException("crossSubdomainLax requires a non-blank domain");
+            }
+            return new CookieSpec(name, secure, "Lax", "/", domain);
         }
     }
 
@@ -79,25 +128,31 @@ public final class SessionCookieSupport {
         if (maxAgeSeconds < 0) {
             throw new IllegalArgumentException("maxAgeSeconds must not be negative: " + maxAgeSeconds);
         }
-        return ResponseCookie.from(spec.name(), value)
+        var builder = ResponseCookie.from(spec.name(), value)
                 .httpOnly(true)
                 .secure(spec.secure())
                 .sameSite(spec.sameSite())
                 .path(spec.contextPath())
-                .maxAge(maxAgeSeconds)
-                .build();
+                .maxAge(maxAgeSeconds);
+        if (spec.domain() != null) {
+            builder.domain(spec.domain());
+        }
+        return builder.build();
     }
 
-    /** 构造用于登出清除的过期 Cookie（{@code value=""}、{@code maxAge=0}，严格保持与原 {@link CookieSpec} 相同的 {@code path} 等属性）。 */
+    /** 构造用于登出清除的过期 Cookie（{@code value=""}、{@code maxAge=0}，严格保持与原 {@link CookieSpec} 相同的 {@code path}/{@code domain} 等属性）。 */
     public static ResponseCookie buildExpiredCookie(CookieSpec spec) {
         Objects.requireNonNull(spec, "spec must not be null");
-        return ResponseCookie.from(spec.name(), "")
+        var builder = ResponseCookie.from(spec.name(), "")
                 .httpOnly(true)
                 .secure(spec.secure())
                 .sameSite(spec.sameSite())
                 .path(spec.contextPath())
-                .maxAge(Duration.ZERO)
-                .build();
+                .maxAge(Duration.ZERO);
+        if (spec.domain() != null) {
+            builder.domain(spec.domain());
+        }
+        return builder.build();
     }
 
     /**
@@ -153,5 +208,16 @@ public final class SessionCookieSupport {
             case "none" -> "None";
             default -> throw new IllegalArgumentException("Unsupported SameSite attribute: " + sameSite);
         };
+    }
+
+    private static String normalizeDomain(String domain) {
+        if (domain == null || domain.isBlank()) {
+            return null;
+        }
+        var stripped = domain.strip();
+        if (!COOKIE_DOMAIN_PATTERN.matcher(stripped).matches()) {
+            throw new IllegalArgumentException("cookie domain contains illegal characters or format: " + domain);
+        }
+        return stripped;
     }
 }

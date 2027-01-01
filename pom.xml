@@ -43,6 +43,7 @@
         <module>seed-spring-boot-starter-web</module>
         <module>seed-spring-boot-starter-webflux</module>
         <module>seed-spring-boot-starter-redis</module>
+        <module>seed-spring-boot-starter-auth</module>
     </modules>
 
     <properties>

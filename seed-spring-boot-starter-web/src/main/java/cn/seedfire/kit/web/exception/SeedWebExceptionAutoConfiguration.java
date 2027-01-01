@@ -35,16 +35,23 @@ public class SeedWebExceptionAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public SeedApiExceptionHandler seedApiExceptionHandler(SeedWebExceptionProperties properties) {
-        return new SeedApiExceptionHandler(properties);
+    public SeedApiErrorRenderer seedApiErrorRenderer(SeedWebExceptionProperties properties) {
+        return new SeedApiErrorRenderer(properties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SeedApiExceptionHandler seedApiExceptionHandler(SeedApiErrorRenderer errorRenderer) {
+        return new SeedApiExceptionHandler(errorRenderer);
     }
 
     @Bean
     @ConditionalOnMissingBean
     public SeedWebExceptionHandler seedWebExceptionHandler(
             SeedWebExceptionProperties properties,
+            SeedApiErrorRenderer errorRenderer,
             ObjectProvider<ConstraintViolationExtractor> constraintViolationExtractorProvider) {
-        return new SeedWebExceptionHandler(properties, constraintViolationExtractorProvider);
+        return new SeedWebExceptionHandler(properties, errorRenderer, constraintViolationExtractorProvider);
     }
 
     @Configuration(proxyBeanMethods = false)
