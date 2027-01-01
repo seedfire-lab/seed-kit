@@ -278,11 +278,13 @@ protected boolean tryAcquireNonce(String appKey, String nonce) {
 
 - **轻量零重依赖**：基于纯 JDK 17+ `Ed25519`（`Ed25519ContextJwtCodec`）与 Spring 原生 `MethodInterceptor` 实现，构建期通过 `maven-enforcer-plugin` 强制禁止引入 `aspectjweaver`、`spring-security`、`nimbus-jose-jwt`/`jjwt` 与 `archunit`。
 - **三模式平滑切换**：业务代码只依赖 `@CurrentUser`（支持 `required=false` 与 `Optional<SeedUserPrincipal>`）、`@CurrentAdmin`、`@RequiresPermission`（类+方法 AND 合并，`ALL`/`ANY`）、`@PermitAuthenticatedAdmin` 与 `SeedAuthContext`，在 `GATEWAY`（生态组网，JWKS 容错缓存 + 密钥轮换零抖动）、`STANDALONE`（宿主注册 `StandalonePrincipalResolver` + `AdminPermissionProvider`）与 `DEV_MOCK`（`prod`/`production` profile 自动阻断启动，默认关闭头覆盖）之间零代码改动切换。
-- **Fail-Closed 硬护栏**：启动期 `TrustDomainPathGuard` 执行强校验（六类前缀白名单、`/admin/**` 写接口权限声明、禁止非 `/admin/**` 误标 `@RequiresPermission`/`@PermitAuthenticatedAdmin`、`<app_code>:<resource>:<action>` 三段式权限码格式、跨信任域参数注解防误用，以及检测到 `/inner/**` 端点却未注册签名过滤器时的 `WARN` 提示）；运行期 `SeedAuthFilter`（顺序 `TraceIdFilter + 5`，稳定排在业务签名过滤器 `+20` 之前）拦截路径穿越/编码分隔符/矩阵参数并对越界路径返回标准 JSON `404 NOT_FOUND`，`/public/**` 遇到过期上下文 JWT 时降级匿名并回写 `X-Seed-Auth-Hint: expired`。
-- **内网 `/inner/**` 极薄验签基类**：提供 `AbstractInnerApiSignatureFilter`（固定 `SeedSignatureHeaders.INNER_DEFAULTS`、默认 `/inner` 前缀、验签通过后自动写入调用方属性 `ATTR_CALLER_SERVICE_ID` 与 `X-Seed-Internal-Actor` MDC 并在 `finally` 强制清理），业务仅需实现凭证查找与 Nonce 去重即可接入。
-- **使用说明与容器适配提示**：
-  - `DEV_MOCK` 模式下 `/public/**` 默认模拟游客匿名态（便于测试 `@CurrentUser(required = false)` 为 `null` 的分支）；如需模拟已登录用户，可开启 `allow-header-override: true` 并传 `X-Seed-Mock-User`；
-  - 若宿主服务使用 **Jetty** 等非 Tomcat 容器（如 `SeedAdmin`），因 `starter-auth → starter-web → spring-boot-starter-webmvc` 会传递引入 `spring-boot-starter-tomcat`，请在宿主 `pom.xml` 中显式排除 `spring-boot-starter-tomcat`。
+- **Fail-Closed 硬护栏**：启动期 `TrustDomainPathGuard`（仅扫描注解式 `RequestMappingHandlerMapping`，函数式路由 `RouterFunction` 不在扫描范围内）执行强校验（六类前缀白名单、`/admin/**` 写接口权限声明、禁止非 `/admin/**` 误标 `@RequiresPermission`/`@PermitAuthenticatedAdmin`、`<app_code>:<resource>:<action>` 三段式权限码格式、跨信任域参数注解防误用，以及针对 `/inner/**` 漏挂验签的 `path-guard.inner-signature-check` 检测）；运行期 `SeedAuthFilter`（顺序 `TraceIdFilter + 5`，稳定排在业务签名过滤器 `+20` 之前）拦截路径穿越/编码分隔符/矩阵参数并对越界路径返回标准 JSON `404 NOT_FOUND`，`/public/**` 遇到过期上下文 JWT 时降级匿名并回写 `X-Seed-Auth-Hint: expired`。
+- **内网 `/inner/**` 极薄验签基类**：提供 `AbstractInnerApiSignatureFilter`（实现 `Ordered` 默认 `+20`、固定 `SeedSignatureHeaders.INNER_DEFAULTS`、默认 `/inner` 前缀、验签通过后自动绑定 `SeedActor.service(serviceId)`、写入调用方属性 `ATTR_CALLER_SERVICE_ID` 与 `X-Seed-Internal-Actor` MDC 并在 `finally` 强制清理，`doFilterInternal` 为 `final`，子类通过 `onInnerAuthenticated` 扩展）。
+- **使用红线与容器适配提示**：
+  - **严禁裸读 `X-Seed-Context`**：业务代码统一通过 `@CurrentUser` / `@CurrentAdmin` / `SeedAuthContext` 获取主体，不得直接读取原始 `X-Seed-Context` 请求头；
+  - **异步/SSE 上下文约定**：`SeedAuthFilter` 仅在初次 `REQUEST` 派发验签一次（长耗时请求与 SSE 不受 60s JWT 过期影响）；`Callable` / `SseEmitter` / 异步线程池必须由入口取出 `SeedActor` 后显式传递，不得依赖 `ThreadLocal` 继承；
+  - **`DEV_MOCK` 游客态说明**：`/public/**` 默认模拟游客匿名态（便于测试 `@CurrentUser(required = false)` 为 `null` 的分支）；如需模拟已登录用户，可开启 `allow-header-override: true` 并传 `X-Seed-Mock-User`；
+  - **非 Tomcat 容器适配**：若宿主服务使用 **Jetty** 等容器（如 `SeedAdmin`），因 `starter-auth → starter-web → spring-boot-starter-webmvc` 会传递引入 `spring-boot-starter-tomcat`，请在宿主 `pom.xml` 中显式排除 `spring-boot-starter-tomcat`。
 
 ```java
 @RestController
@@ -301,6 +303,15 @@ public class DemoOrderController {
     @PostMapping("/admin/orders/audit")
     @RequiresPermission("seedpay:order:audit")
     public ApiResponse<Void> audit(@CurrentAdmin SeedAdminPrincipal admin) { ... }
+}
+
+// 内网 /inner/** 验签过滤器推荐注册方式（继承 AbstractInnerApiSignatureFilter）
+@Bean
+FilterRegistrationBean<MyInnerSignatureFilter> innerSignatureFilterReg(MyInnerSignatureFilter filter) {
+    var reg = new FilterRegistrationBean<>(filter);
+    reg.addUrlPatterns("/inner/*");
+    reg.setOrder(filter.getOrder()); // 默认 HIGHEST_PRECEDENCE + 20（晚于 SeedAuthFilter 的 +15）
+    return reg;
 }
 ```
 
@@ -331,6 +342,7 @@ seed:
     path-guard:
       enabled: true                                              # 启动期硬校验 + 运行期越界 404 兜底
       exclude-patterns: ["/actuator/health/**", "/actuator/prometheus", "/error", "/.well-known/**"]
+      inner-signature-check: WARN                                # /inner/** 漏挂验签检测：WARN | FAIL | OFF
     dev-mock:
       user-id: dev-user-001
       admin-id: "1"

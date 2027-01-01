@@ -11,6 +11,9 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.core.Ordered;
+
+import cn.seedfire.kit.core.auth.SeedActor;
 import cn.seedfire.kit.core.crypto.SeedSignatureHeaders;
 import cn.seedfire.kit.core.crypto.SignatureValidator;
 import cn.seedfire.kit.web.signature.AbstractOpenApiSignatureFilter;
@@ -23,13 +26,16 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>内置契约：
  * <ul>
  *   <li>协议头固定采用 {@link SeedSignatureHeaders#INNER_DEFAULTS}（{@code X-Seed-Service-Id} 等）；</li>
- *   <li>默认二次兜底前缀 {@code /inner}，仍建议通过 {@code FilterRegistrationBean} 显式限定 {@code /inner/*} 并设序 {@link #DEFAULT_FILTER_ORDER}（晚于 {@code SeedAuthFilter} 的 {@code +15}）；</li>
- *   <li>验签与 Nonce 通过后自动记录调用方服务标识属性 {@link #ATTR_CALLER_SERVICE_ID}、绑定 {@code X-Seed-Internal-Actor} 至 MDC，并在 {@code finally} 块强制清理上下文与 MDC。</li>
+ *   <li>实现 {@link Ordered}，默认顺序 {@link #DEFAULT_FILTER_ORDER}（{@code HIGHEST_PRECEDENCE + 20}，晚于 {@code SeedAuthFilter} 的 {@code +15}）；
+ *       无论直接注册为 {@code @Bean} 还是通过 {@code FilterRegistrationBean} 包装，执行顺序均确定一致；</li>
+ *   <li>{@link #doFilterInternal} 由基类锁定为 {@code final} 以确保 {@code finally} 清理，验签与 Nonce 通过后自动绑定
+ *       {@link SeedActor#service(String)}、写入请求属性 {@link #ATTR_CALLER_SERVICE_ID} 与 {@code X-Seed-Internal-Actor} MDC，
+ *       子类如需附加自定义上下文请覆写 {@link #onInnerAuthenticated(HttpServletRequest, String)}。</li>
  * </ul>
  *
  * @since 0.5.3
  */
-public abstract class AbstractInnerApiSignatureFilter extends AbstractOpenApiSignatureFilter<String> {
+public abstract class AbstractInnerApiSignatureFilter extends AbstractOpenApiSignatureFilter<String> implements Ordered {
 
     /** 认证通过后写入 {@link HttpServletRequest} 属性的调用方服务编码键名。 */
     public static final String ATTR_CALLER_SERVICE_ID = "seed.inner.callerServiceId";
@@ -60,6 +66,12 @@ public abstract class AbstractInnerApiSignatureFilter extends AbstractOpenApiSig
                 clock);
     }
 
+    /** 默认返回 {@link #DEFAULT_FILTER_ORDER}（{@code HIGHEST_PRECEDENCE + 20}），子类可按需覆写。 */
+    @Override
+    public int getOrder() {
+        return DEFAULT_FILTER_ORDER;
+    }
+
     @Override
     protected final void doFilterInternal(HttpServletRequest request,
                                           HttpServletResponse response,
@@ -74,11 +86,12 @@ public abstract class AbstractInnerApiSignatureFilter extends AbstractOpenApiSig
     @Override
     protected final void onAuthenticated(HttpServletRequest request, String serviceId) {
         request.setAttribute(ATTR_CALLER_SERVICE_ID, serviceId);
+        SeedAuthContext.bindActor(SeedActor.service(serviceId));
         SeedAuthContext.bindInternalActor(request.getHeader(SeedAuthHeaders.INTERNAL_ACTOR_HEADER));
         onInnerAuthenticated(request, serviceId);
     }
 
-    /** 验签且绑定内网审计操作人后的扩展钩子（默认空实现，子类可按需附加服务级上下文）。 */
+    /** 验签且绑定 {@code SERVICE} 主体与内网审计操作人后的扩展钩子（默认空实现，子类可按需覆写）。 */
     protected void onInnerAuthenticated(HttpServletRequest request, String serviceId) {
         // 默认无额外动作
     }

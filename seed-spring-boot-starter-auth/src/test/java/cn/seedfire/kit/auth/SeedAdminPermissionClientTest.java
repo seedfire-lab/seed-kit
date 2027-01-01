@@ -143,7 +143,7 @@ class SeedAdminPermissionClientTest {
     }
 
     @Test
-    void rejectsNonNumericAdminIdAndMapsAllUpstreamErrorsTo503WithoutNegativeCaching() {
+    void rejectsInvalidAdminIdAndMapsAllUpstreamErrorsTo503WithoutNegativeCaching() {
         var client = buildClient(Duration.ofSeconds(60), 100);
 
         // 1. Path injection / illegal adminId rejected before HTTP call -> 401 UNAUTHORIZED

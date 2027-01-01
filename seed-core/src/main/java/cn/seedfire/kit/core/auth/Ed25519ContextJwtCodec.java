@@ -46,7 +46,7 @@ public final class Ed25519ContextJwtCodec {
     /** 默认验签时钟偏移容忍窗口（±10 秒）。 */
     public static final Duration DEFAULT_CLOCK_SKEW = Duration.ofSeconds(10);
 
-    /** 允许签发/验签的上下文 JWT 最大生命周期上限（5 分钟，防网关误配签出长青令牌）。 */
+    /** 允许验签的上下文 JWT 最大生命周期上限（5 分钟下游兜底，防网关误配签出长青令牌）。 */
     public static final Duration MAX_TOKEN_TTL = Duration.ofMinutes(5);
 
     /** 允许签发/验签的最大 JWT 字符串长度（8 KB）。 */

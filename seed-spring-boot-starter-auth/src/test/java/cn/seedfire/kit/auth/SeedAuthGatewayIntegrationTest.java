@@ -388,16 +388,25 @@ class SeedAuthGatewayIntegrationTest {
                 .withUserConfiguration(TestControllersConfig.class)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
+                    var authFilter = context.getBean(SeedAuthFilter.class);
+                    assertThat(innerFilter.getOrder()).isEqualTo(AbstractInnerApiSignatureFilter.DEFAULT_FILTER_ORDER);
+                    assertThat(authFilter.getOrder()).isLessThan(innerFilter.getOrder());
+
                     MockMvc mockMvc = MockMvcBuilders.webAppContextSetup(context)
-                            .addFilters(context.getBean(TraceIdFilter.class), context.getBean(SeedAuthFilter.class), innerFilter)
+                            .addFilters(context.getBean(TraceIdFilter.class), authFilter, innerFilter)
                             .build();
+
+                    // Non-/inner path is bypassed cleanly by AbstractInnerApiSignatureFilter (shouldNotFilter)
+                    mockMvc.perform(get("/public/info"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data.userId").value("anonymous"));
 
                     // Missing inner signature -> 401
                     mockMvc.perform(get("/inner/ping"))
                             .andExpect(status().isUnauthorized())
                             .andExpect(jsonPath("$.code").value(CommonErrorCodes.UNAUTHORIZED));
 
-                    // Valid inner signature + X-Seed-Internal-Actor -> 200, binds MDC & caller attribute, clears after
+                    // Valid inner signature + X-Seed-Internal-Actor -> 200, binds SERVICE actor, MDC & caller attribute
                     var ts = Long.toString(NOW.getEpochSecond());
                     var nonce = "01JNONCEINNER0000000000001";
                     var canonical = CanonicalRequestSigner.INSTANCE.canonicalRequest(
@@ -412,8 +421,11 @@ class SeedAuthGatewayIntegrationTest {
                                     .header(SeedAuthHeaders.INTERNAL_ACTOR_HEADER, "admin:1001"))
                             .andExpect(status().isOk())
                             .andExpect(jsonPath("$.data.mdcActor").value("admin:1001"))
-                            .andExpect(jsonPath("$.data.callerService").value("seedgate"));
+                            .andExpect(jsonPath("$.data.callerService").value("seedgate"))
+                            .andExpect(jsonPath("$.data.actorType").value("SERVICE"))
+                            .andExpect(jsonPath("$.data.actorSubject").value("seedgate"));
 
+                    assertThat(SeedAuthContext.currentActor()).isSameAs(SeedActor.ANONYMOUS);
                     assertThat(MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR)).isNull();
                 });
     }
@@ -548,10 +560,13 @@ class SeedAuthGatewayIntegrationTest {
             var mdcActor = MDC.get(SeedAuthContext.MDC_INTERNAL_ACTOR);
             var fallbackActor = SeedAuthContext.currentInternalActor("seedpay");
             var callerService = request.getAttribute(AbstractInnerApiSignatureFilter.ATTR_CALLER_SERVICE_ID);
+            var currentActor = SeedAuthContext.currentActor();
             return ApiResponse.ok(Map.of(
                     "mdcActor", mdcActor == null ? "NULL" : mdcActor,
                     "fallbackActor", fallbackActor == null ? "NULL" : fallbackActor,
-                    "callerService", callerService == null ? "NULL" : callerService.toString()));
+                    "callerService", callerService == null ? "NULL" : callerService.toString(),
+                    "actorType", currentActor.type().name(),
+                    "actorSubject", currentActor.subjectId() == null ? "NULL" : currentActor.subjectId()));
         }
     }
 }

@@ -3,6 +3,7 @@ package cn.seedfire.kit.auth.internal;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -23,11 +24,13 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import cn.seedfire.kit.auth.AbstractInnerApiSignatureFilter;
 import cn.seedfire.kit.auth.CurrentAdmin;
 import cn.seedfire.kit.auth.CurrentUser;
 import cn.seedfire.kit.auth.PermitAuthenticatedAdmin;
 import cn.seedfire.kit.auth.RequiresPermission;
 import cn.seedfire.kit.auth.SeedAuthProperties;
+import cn.seedfire.kit.auth.SeedAuthProperties.PathGuard.InnerSignatureCheck;
 import cn.seedfire.kit.web.signature.AbstractOpenApiSignatureFilter;
 
 /**
@@ -82,6 +85,17 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
             }
         }
 
+        if (hasInnerEndpoints && !hasRegisteredInnerSignatureFilter()) {
+            var checkMode = this.properties.getPathGuard().getInnerSignatureCheck();
+            if (checkMode == InnerSignatureCheck.FAIL) {
+                violations.add("Detected /inner/** endpoints but no AbstractInnerApiSignatureFilter "
+                        + "(or FilterRegistrationBean covering /inner/*) was registered");
+            } else if (checkMode == InnerSignatureCheck.WARN) {
+                log.warn("[SEED_AUTH_PATH_GUARD] Detected /inner/** endpoints but no AbstractInnerApiSignatureFilter "
+                        + "(or FilterRegistrationBean covering /inner/*) was registered; ensure /inner/** is protected");
+            }
+        }
+
         if (!violations.isEmpty()) {
             var messageBuilder = new StringBuilder("SeedKit TrustDomainPathGuard detected ")
                     .append(violations.size())
@@ -90,11 +104,6 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
                 messageBuilder.append("\n  - ").append(violation);
             }
             throw new IllegalStateException(messageBuilder.toString());
-        }
-
-        if (hasInnerEndpoints && !hasRegisteredSignatureFilter()) {
-            log.warn("[SEED_AUTH_PATH_GUARD] Detected /inner/** endpoints but no AbstractOpenApiSignatureFilter / "
-                    + "AbstractInnerApiSignatureFilter was registered; ensure /inner/** is protected by inner signature verification");
         }
     }
 
@@ -164,14 +173,35 @@ public final class TrustDomainPathGuard implements SmartInitializingSingleton {
         return matchedInner;
     }
 
-    private boolean hasRegisteredSignatureFilter() {
-        if (!this.applicationContext.getBeansOfType(AbstractOpenApiSignatureFilter.class, false, false).isEmpty()) {
+    private boolean hasRegisteredInnerSignatureFilter() {
+        if (!this.applicationContext.getBeansOfType(AbstractInnerApiSignatureFilter.class, false, false).isEmpty()) {
             return true;
         }
         Map<String, FilterRegistrationBean> registrations =
                 this.applicationContext.getBeansOfType(FilterRegistrationBean.class, false, false);
         for (FilterRegistrationBean<?> registration : registrations.values()) {
-            if (registration.getFilter() instanceof AbstractOpenApiSignatureFilter<?>) {
+            var filter = registration.getFilter();
+            if (filter instanceof AbstractInnerApiSignatureFilter) {
+                return true;
+            }
+            if (filter instanceof AbstractOpenApiSignatureFilter<?>
+                    && coversInnerUrlPattern(registration.getUrlPatterns())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean coversInnerUrlPattern(Collection<String> urlPatterns) {
+        if (urlPatterns == null || urlPatterns.isEmpty()) {
+            return false;
+        }
+        for (String rawPattern : urlPatterns) {
+            if (rawPattern == null || rawPattern.isBlank()) {
+                continue;
+            }
+            var pattern = rawPattern.strip();
+            if ("/inner".equals(pattern) || pattern.startsWith("/inner/")) {
                 return true;
             }
         }

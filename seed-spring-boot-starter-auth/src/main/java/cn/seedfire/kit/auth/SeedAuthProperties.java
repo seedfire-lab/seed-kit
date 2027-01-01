@@ -354,9 +354,10 @@ public class SeedAuthProperties {
     /** {@code seed.auth.path-guard.*} 配置。 */
     public static class PathGuard {
 
-        private boolean enabled = true;                                                                                   // 是否启用启动期四项硬校验与运行期越界 404 兜底
+        private boolean enabled = true;                                                                                   // 是否启用启动期硬校验与运行期越界 404 兜底
         private List<String> excludePatterns = new ArrayList<>(
                 List.of("/actuator/health/**", "/actuator/prometheus", "/error", "/.well-known/**"));                     // 豁免 Ant 路径模式
+        private InnerSignatureCheck innerSignatureCheck = InnerSignatureCheck.WARN;                                       // /inner/** 漏挂验签检测模式（WARN | FAIL | OFF）
 
         public boolean isEnabled() {
             return this.enabled;
@@ -372,6 +373,21 @@ public class SeedAuthProperties {
 
         public void setExcludePatterns(List<String> excludePatterns) {
             this.excludePatterns = excludePatterns == null ? new ArrayList<>() : new ArrayList<>(excludePatterns);
+        }
+
+        public InnerSignatureCheck getInnerSignatureCheck() {
+            return this.innerSignatureCheck;
+        }
+
+        public void setInnerSignatureCheck(InnerSignatureCheck innerSignatureCheck) {
+            this.innerSignatureCheck = innerSignatureCheck == null ? InnerSignatureCheck.WARN : innerSignatureCheck;
+        }
+
+        /** 启动期检测到 {@code /inner/**} 端点但未注册内网签名过滤器时的处理策略。 */
+        public enum InnerSignatureCheck {
+            WARN,    // 仅打印 WARN 告警（默认）
+            FAIL,    // 直接阻断启动（推荐生产高敏环境启用）
+            OFF      // 关闭检测
         }
     }
 

@@ -6,7 +6,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Optional;
 import java.util.Set;
+
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +17,7 @@ import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -27,6 +31,7 @@ import cn.seedfire.kit.core.auth.SeedActor;
 import cn.seedfire.kit.core.auth.SeedDataScope;
 import cn.seedfire.kit.web.exception.SeedWebExceptionAutoConfiguration;
 import cn.seedfire.kit.web.response.SeedWebResponseAutoConfiguration;
+import cn.seedfire.kit.web.signature.AbstractOpenApiSignatureFilter;
 import cn.seedfire.kit.web.trace.SeedWebTraceAutoConfiguration;
 import cn.seedfire.kit.web.trace.TraceIdFilter;
 
@@ -199,6 +204,57 @@ class SeedAuthGuardAndModesTest {
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure()
                         .hasStackTraceContaining("@RequiresPermission and @PermitAuthenticatedAdmin are only allowed on /admin/** endpoints"));
+
+        // 8. /inner/** signature guard (FAIL mode) catches missing inner filter EVEN WHEN an /open/** filter exists
+        var openOnlyFilter = new AbstractOpenApiSignatureFilter<String>() {
+            @Override
+            protected Optional<VerifiedCredential<String>> resolveCredential(String appKey) {
+                return Optional.empty();
+            }
+
+            @Override
+            protected boolean tryAcquireNonce(String nonceScope, String nonce) {
+                return true;
+            }
+
+            @Override
+            protected void onAuthenticated(HttpServletRequest request, String principal) {
+            }
+        };
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay",
+                        "seed.auth.path-guard.inner-signature-check=FAIL")
+                .withBean("openApiFilterReg", FilterRegistrationBean.class, () -> {
+                    var reg = new FilterRegistrationBean<>(openOnlyFilter);
+                    reg.addUrlPatterns("/open/*");
+                    return reg;
+                })
+                .withUserConfiguration(InnerOnlyController.class)
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("AbstractInnerApiSignatureFilter"));
+
+        // 8b. Registering AbstractInnerApiSignatureFilter satisfies inner-signature-check=FAIL
+        var innerFilter = new AbstractInnerApiSignatureFilter() {
+            @Override
+            protected Optional<VerifiedCredential<String>> resolveCredential(String serviceId) {
+                return Optional.empty();
+            }
+
+            @Override
+            protected boolean tryAcquireNonce(String nonceScope, String nonce) {
+                return true;
+            }
+        };
+        contextRunner
+                .withPropertyValues(
+                        "seed.auth.mode=DEV_MOCK",
+                        "seed.auth.app-code=seedpay",
+                        "seed.auth.path-guard.inner-signature-check=FAIL")
+                .withBean(AbstractInnerApiSignatureFilter.class, () -> innerFilter)
+                .withUserConfiguration(InnerOnlyController.class)
+                .run(context -> assertThat(context).hasNotFailed());
     }
 
     @Test
@@ -434,6 +490,15 @@ class SeedAuthGuardAndModesTest {
         @PermitAuthenticatedAdmin
         public ApiResponse<Void> permitOnPublicDomain() {
             return ApiResponse.ok();
+        }
+    }
+
+    @RestController
+    static class InnerOnlyController {
+
+        @GetMapping("/inner/health-ping")
+        ApiResponse<String> innerPing() {
+            return ApiResponse.ok("pong");
         }
     }
 }
